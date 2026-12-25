@@ -1,10 +1,10 @@
 name: An idea for Swath
 description: Say what you miss.
-labels: [idea]
+labels: [enhancement]
 body:
   - type: markdown
     attributes:
-      value: "**What you write here is public.** Is your idea in the [list of ideas](../issues?q=is%3Aissue+label%3Aidea) already? Then give it a thumbs up there."
+      value: "**What you write here is public.** Is your idea in the [list of ideas](../issues?q=is%3Aissue+label%3Aenhancement) already? Then give it a thumbs up there."
   - type: textarea
     id: what
     attributes:

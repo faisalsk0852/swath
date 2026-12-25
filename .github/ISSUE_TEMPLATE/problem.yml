@@ -1,6 +1,6 @@
 name: Something does not work
 description: Tell what went wrong in Swath.
-labels: [problem]
+labels: [bug]
 body:
   - type: markdown
     attributes:

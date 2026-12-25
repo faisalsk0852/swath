@@ -45,6 +45,11 @@ node --test extension/background.test.mjs
 
 Settings > About has a form for each, or open an issue here. Please leave out private links and file names: everything here is public.
 
+- [Problems](https://github.com/faisalsk0852/swath/issues?q=is%3Aissue+label%3Abug)
+- [Ideas](https://github.com/faisalsk0852/swath/issues?q=is%3Aissue+label%3Aenhancement)
+
+An entry is closed when it is fixed or done.
+
 ## Licence
 
 [MIT](LICENSE)

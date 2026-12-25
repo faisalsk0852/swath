@@ -197,7 +197,7 @@ fn speed(ui: &mut Ui, state: &mut State, s: &mut Settings) {
         let title = "Downloads at the same time";
         kit::setting(ui, title, "The rest wait in line.", |ui| _ = kit::stepper(ui, title, &mut s.max_active, 1..=10));
         let title = "Most connections per file";
-        let about = "The app adds more only while they make the download faster. 32 is the limit.";
+        let about = "Big files start with all of them, small files with fewer. 32 is the limit.";
         kit::setting(ui, title, about, |ui| _ = kit::stepper(ui, title, &mut s.max_connections, 1..=MAX_CONNECTIONS));
     });
 }

@@ -5,7 +5,7 @@ use crate::{
     file::{self, PartFile},
     http::{self, Fault, Probe, SHORT},
     inside,
-    job::{At, Job, MIB, Part, UNKNOWN, merge},
+    job::{At, Job, MIB, Part, UNKNOWN, cut, merge, unclaimed},
     lock,
     ramp::{Ramp, Rate, Smooth, TICK},
     video::{self, Plan, worker},
@@ -21,7 +21,7 @@ use std::{
 use swath_core::{MAX_CONNECTIONS, State, Why};
 use tokio::{
     sync::oneshot,
-    task::{JoinError, JoinSet},
+    task::{JoinError, JoinHandle, JoinSet, spawn_blocking},
     time::{MissedTickBehavior, interval},
 };
 
@@ -67,6 +67,7 @@ async fn work(core: &Arc<Core>, job: &Arc<Job>, mut first: Option<Probe>, stop: 
             Ok(f) => f,
             Err(why) => return End::Failed(why),
         };
+        let mut keep = None;
         let (file, answer) = match old {
             Some(_) if job.complete() => return End::Done,
             Some(f) => (f, None),
@@ -97,14 +98,28 @@ async fn work(core: &Arc<Core>, job: &Arc<Job>, mut first: Option<Probe>, stop: 
                 let (facts, size, ranges, took) = (p.facts, p.size, p.ranges, p.took);
                 *lock(&job.direct) = Some(p.answer.url().clone());
                 match blocking(move || begin(&c, &j, facts, size, ranges)).await {
-                    Ok(f) => (f, Some((Answer(p.answer, vec![]), took))),
+                    Ok((f, new)) => {
+                        // Only what is on the list may stay when the program is killed. The connections do not wait for that.
+                        let c = core.clone();
+                        keep = Some(spawn_blocking(move || {
+                            _ = c.save(false);
+                            new.keep()
+                        }));
+                        (f, Some((Answer(p.answer, vec![]), took)))
+                    }
                     Err(why) => return End::Failed(why),
                 }
             }
         };
         *lock(&job.file) = Some(file.clone());
         job.unbroken.store(true, Relaxed);
-        if let Some(end) = Transfer::new(core, job, Work::File(file)).go(answer, stop).await {
+        let end = Transfer::new(core, job, Work::File(file)).go(answer, stop).await;
+        if let Some(keep) = keep
+            && let Err(e) = keep.await.expect("a disk task panicked")
+        {
+            return End::Failed(file::why(&e, &lock(&job.rec).dir, 0));
+        }
+        if let Some(end) = end {
             return end;
         }
         // Ranges turned out not to work: once more from the start, as one stream.
@@ -186,8 +201,8 @@ fn reopen(core: &Core, job: &Job) -> Result<Option<Arc<PartFile>>, Why> {
     Ok(None)
 }
 
-/// Makes the partial file for a download that starts from zero.
-fn begin(core: &Core, job: &Job, facts: http::Facts, size: Option<u64>, ranges: bool) -> Result<Arc<PartFile>, Why> {
+/// Makes the partial file for a download that starts from zero. It goes with the program until `New::keep`.
+fn begin(core: &Core, job: &Job, facts: http::Facts, size: Option<u64>, ranges: bool) -> Result<(Arc<PartFile>, file::New), Why> {
     let (dir, name) = {
         let r = lock(&job.rec);
         (r.dir.clone(), r.name.clone())
@@ -204,10 +219,7 @@ fn begin(core: &Core, job: &Job, facts: http::Facts, size: Option<u64>, ranges: 
         *lock(&job.parts) = vec![Part::new(0, size.unwrap_or(UNKNOWN), 0)];
         lock(&job.flushed).clear();
     }
-    // Only what is on the list may stay when the program is killed.
-    _ = core.save(false);
-    new.keep().map_err(why)?;
-    Ok(Arc::new(f))
+    Ok((Arc::new(f), new))
 }
 
 pub fn enough_space(dir: &Path, bytes: u64) -> Result<(), Why> {
@@ -250,10 +262,12 @@ pub fn finish(core: &Core, job: &Job) -> Result<At, Why> {
         if !file::is(path, id)? {
             return Err(io::Error::other("another program replaced the partial file"));
         }
-        PartFile::open(path, size)?.finish(size)?;
+        std::thread::scope(|s| {
+            // After a crash between the rename and the next save, `Checking` tells where the file went.
+            s.spawn(|| core.save(false));
+            PartFile::open(path, size)?.finish(size)
+        })?;
         file::mark_from_web(path, &r.url);
-        // After a crash between the rename and the next save, `Checking` tells where the file went.
-        _ = core.save(false);
         let replace = core.settings().if_exists == swath_core::IfExists::Replace;
         let placed = core.place(job, path, &r.dir, &r.name, replace)?;
         if video.is_some() {
@@ -332,6 +346,8 @@ pub struct Transfer<'a> {
     /// Fewer connections for a while, after trouble that was not the server's wish.
     fewer: Option<(Instant, usize)>,
     halved: Instant,
+    /// How many were open then, less those that have been refused since.
+    accepted: usize,
     /// The server answers ranges with other things than parts.
     no_more: bool,
     /// When the newest connection began that brought something, and when anything came at all.
@@ -353,6 +369,8 @@ pub struct Transfer<'a> {
     broke: Option<Instant>,
     /// What the server said about pieces that it no longer has under these links.
     expired: Option<Fault>,
+    /// The newest flush of the last moments.
+    flush: Option<JoinHandle<()>>,
 }
 
 impl<'a> Transfer<'a> {
@@ -374,6 +392,7 @@ impl<'a> Transfer<'a> {
             strikes: 0,
             fewer: None,
             halved: now,
+            accepted: 0,
             no_more: false,
             served: now,
             alive: now,
@@ -386,6 +405,7 @@ impl<'a> Transfer<'a> {
             free: None,
             broke: None,
             expired: None,
+            flush: None,
         }
     }
 
@@ -394,6 +414,14 @@ impl<'a> Transfer<'a> {
         self.fresh |= first.is_some();
         let (mut answer, took) = first.unzip();
         self.waits.extend(took);
+        if answer.is_some() && self.core.limit.rate().or(self.job.limit.rate()).is_none() {
+            // Step by step costs over a second when each connection is slow.
+            // shortcut: that fewer would do as well is never found out. Try with fewer when servers mind so many.
+            let most = self.most();
+            let mut parts = lock(&self.job.parts);
+            cut(&mut parts, most);
+            self.ramp = Ramp::from(parts.len());
+        }
         let mut tick = interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -525,9 +553,10 @@ impl<'a> Transfer<'a> {
 
     /// A part nobody works on, else the back half of the one with the longest time left.
     fn next_part(&self) -> Option<Arc<Part>> {
+        let most = self.most();
         let mut parts = lock(&self.job.parts);
-        if let Some(p) = parts.iter().find(|p| !p.live() && !p.full()) {
-            return Some(p.clone());
+        if let Some(p) = unclaimed(&mut parts, most) {
+            return Some(p);
         }
         let speeds: Vec<u64> = parts.iter().filter(|p| p.live()).map(|p| p.speed.load(Relaxed)).collect();
         let known = speeds.iter().filter(|s| **s > 0).count() as u64;
@@ -630,7 +659,8 @@ impl<'a> Transfer<'a> {
         match result {
             Ok(()) | Err(Fault::Stopped) => {
                 // The server notices late that we hung up; a strict one would refuse the next request.
-                if conn.end != conn.part.end() && (self.host_cap().is_some() || self.fewer.is_some()) {
+                // An answer that was there already may go on beyond the part.
+                if (conn.given || conn.end != conn.part.end()) && (self.host_cap().is_some() || self.fewer.is_some()) {
                     self.wait(Duration::from_millis(250), Why::ServerBusy);
                 }
             }
@@ -652,7 +682,12 @@ impl<'a> Transfer<'a> {
                 if conn.began >= self.halved {
                     self.strikes += 1;
                     self.wait(backoff(self.strikes), if crowded { Why::ServerBusy } else { f.why() });
-                    self.halve(&f);
+                    (self.halved, self.accepted) = (Instant::now(), self.conns.len());
+                    self.cap(&f, self.accepted.div_ceil(2));
+                } else if moved == 0 && !self.gone() && matches!(f, Fault::Busy(_) | Fault::Refused | Fault::Denied(_)) {
+                    // But when the server took fewer than half of them, it allows only those.
+                    self.accepted = self.accepted.saturating_sub(1);
+                    self.cap(&f, self.accepted);
                 }
             }
         }
@@ -666,14 +701,16 @@ impl<'a> Transfer<'a> {
         }
     }
 
-    /// Half as many connections; for this host from now on when it was the server that refused.
-    fn halve(&mut self, f: &Fault) {
-        self.halved = Instant::now();
-        let n = self.conns.len().div_ceil(2).max(1);
-        // Running connections broke as well: the server or the line was gone, and nobody counted connections.
-        let gone = self.broke.is_some_and(|b| b.elapsed() < 10 * SECOND);
+    /// Running connections broke as well: the server or the line was gone, and nobody counted connections.
+    fn gone(&self) -> bool {
+        self.broke.is_some_and(|b| b.elapsed() < 10 * SECOND)
+    }
+
+    /// At most `n` connections; for this host from now on when it was the server that refused.
+    fn cap(&mut self, f: &Fault, n: usize) {
+        let n = n.max(1);
         match f {
-            Fault::Busy(_) | Fault::Refused if !gone => {
+            Fault::Busy(_) | Fault::Refused if !self.gone() => {
                 let host = self.host();
                 let mut hosts = lock(&self.core.hosts);
                 let cap = hosts.entry(host).or_insert(n);
@@ -724,6 +761,12 @@ impl<'a> Transfer<'a> {
                 }
             };
             self.job.set_eta(left.and_then(|l| self.smooth.eta(l)));
+            // The end waits for the disk, so most of it goes there in the last moments before.
+            let soon = matches!(self.work, Work::File(_)) && left.is_some_and(|l| l < speed / 2);
+            if soon && self.flush.as_ref().is_none_or(|f| f.is_finished()) {
+                let job = self.job.clone();
+                self.flush = Some(spawn_blocking(move || job.flush()));
+            }
         }
 
         // The spare has done its work, or nobody needs it any more.

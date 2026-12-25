@@ -397,6 +397,53 @@ fn server_allows_four_connections_503_with_a_date() {
     capped(|| Reply::busy(503, &httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(2))));
 }
 
+/// All connections of a big file start together, so many are refused together. What the server took is how many it allows.
+#[test]
+fn many_refused_at_once() {
+    for (status, allowed) in [(429, 4), (503, 4), (403, 4), (503, 1), (503, 12)] {
+        let (s, rig) = (Server::new(), Rig::new());
+        let refuse = move |q: &Req, r: &mut Reply| {
+            if q.live > allowed {
+                *r = if status == 403 { Reply::status(status) } else { Reply::busy(status, "1") };
+            }
+        };
+        let f = File::new(300 * MB).rate(40 * MB / allowed as u64);
+        let url = s.serve("/1.bin", &f, refuse);
+        let t = Instant::now();
+        let id = rig.add(&url);
+        rig.wait(id, 3.0, "refused", |d| s.hits("/1.bin").len() >= 32 && d.connections <= allowed as u32);
+        let settled = t.elapsed().as_secs_f64();
+        rig.finish(id, 40.0, &f);
+        let (all, took) = (s.hits("/1.bin").len(), t.elapsed().as_secs_f64());
+        let refused = all - s.count("/1.bin", 206);
+        println!("{status}, {allowed} allowed: settled after {settled:.1} s, over after {took:.1} s (best 7.5), {refused} of {all} refused");
+        // Those of the start, and hardly another one.
+        assert!(refused <= 32 - allowed + 2, "{refused} refused requests");
+        // With time for a busy machine.
+        assert!(took < 15.0, "{took:.1} s");
+    }
+}
+
+/// One refusal among many is no reason to think that the server allows only a few.
+#[test]
+fn a_hiccup_at_the_start_costs_half_at_most() {
+    let (s, rig) = (Server::new(), Rig::new());
+    let f = File::new(300 * MB).rate(MB);
+    let url = s.serve("/f.bin", &f, |q, r| {
+        if (5..8).contains(&q.n) {
+            *r = Reply::status(503);
+        }
+    });
+    let id = rig.add(&url);
+    rig.wait(id, 5.0, "refused", |_| s.count("/f.bin", 503) == 3);
+    rig.send(Command::Cancel(id));
+    until(5.0, "the server has noticed", || (s.live("/f.bin") == 0).then_some(()));
+    let id = rig.add(&s.file("/next.bin", &f));
+    let d = rig.wait(id, 5.0, "16 connections again", |d| d.connections >= 15);
+    println!("the next download from there gets {}", d.connections);
+    rig.send(Command::Cancel(id));
+}
+
 /// Servers that say "too many connections" in their own way, without 429 or 503.
 fn odd_refusal(name: &str, refuse: impl Fn(&Req, &mut Reply) + Send + Sync + 'static) {
     let (s, rig) = (Server::new(), Rig::new());

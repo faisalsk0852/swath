@@ -211,7 +211,8 @@ fn cancel_at_full_speed_leaves_nothing() {
     // A virus scanner looks at the file at that moment.
     let id = rig.offer(request(&url), WAIT).unwrap();
     rig.wait(id, 5.0, "running", |d| d.done > MB);
-    let held = hooks::hold(&rig.parts()[0]).unwrap();
+    // Not before the file is on the list. Until then it goes with the program, and nobody can hold it.
+    let held = until(5.0, "the file to hold", || hooks::hold(&rig.parts()[0]).ok());
     let scan = thread::spawn(move || {
         thread::sleep(Duration::from_millis(300));
         drop(held);

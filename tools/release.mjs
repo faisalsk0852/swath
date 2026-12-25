@@ -51,7 +51,7 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out);
 const zip = join(out, `Swath-${version}.zip`);
 // The tar of Windows writes zip files too. Only what belongs to a version, not what an update has left.
-const parts = ['swath.exe', 'swath-host.exe', 'extension', 'START.md'].map((p) => `Swath/${p}`);
+const parts = ['swath.exe', 'swath-host.exe', 'extension', 'START.md', 'LICENSES.txt'].map((p) => `Swath/${p}`);
 execFileSync('C:/Windows/System32/tar.exe', ['-a', '-cf', zip, '-C', join(root, 'dist'), ...parts]);
 seal(zip);
 

@@ -19,7 +19,7 @@ use swath_core::{Id, Release, Settings, State, Why};
 /// "owner/name" at GitHub. Empty: Swath has no home there yet, so there is nobody to ask.
 const HOME: &str = "faisalsk0852/swath";
 /// The half of the owner's key that may be public. `tools/release.mjs` prints it.
-const KEY: &str = "";
+const KEY: &str = "129b02a397cc0a871124b6d0c86afcb19c607a15c2f3296fe3fc3c37665c8e49a33631bc9b6c09b1575940439d4d322c5ad2ade3f018d5e83628bf47dcd7278c";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const DAY: u64 = 24 * 3600;
@@ -31,7 +31,7 @@ const DAMAGED: &str = "The file arrived damaged.";
 pub const TRIAL: &str = "--try";
 /// What a version consists of.
 #[cfg(windows)]
-const PARTS: [&str; 4] = ["swath.exe", "swath-host.exe", "extension", "START.md"];
+const PARTS: [&str; 5] = ["swath.exe", "swath-host.exe", "extension", "START.md", "LICENSES.txt"];
 #[cfg(target_os = "macos")]
 const PARTS: [&str; 1] = ["Swath.app"];
 /// What starts it.
@@ -439,14 +439,14 @@ mod tests {
     #[cfg(windows)]
     fn version(dir: &Path, text: &str) {
         fs::create_dir_all(dir.join("extension/chromium")).unwrap();
-        for f in ["swath.exe", "swath-host.exe", "START.md", "extension/chromium/background.js"] {
+        for f in ["swath.exe", "swath-host.exe", "START.md", "LICENSES.txt", "extension/chromium/background.js"] {
             fs::write(dir.join(f), text).unwrap();
         }
     }
 
     #[cfg(windows)]
     fn all(dir: &Path) -> Vec<String> {
-        ["swath.exe", "swath-host.exe", "START.md", "extension/chromium/background.js"].map(|f| fs::read_to_string(dir.join(f)).unwrap_or_default()).into()
+        ["swath.exe", "swath-host.exe", "START.md", "LICENSES.txt", "extension/chromium/background.js"].map(|f| fs::read_to_string(dir.join(f)).unwrap_or_default()).into()
     }
 
     #[cfg(target_os = "macos")]
@@ -487,10 +487,10 @@ mod tests {
         fs::write(dir.join("mine.txt"), "x").unwrap();
         fs::create_dir(&old).unwrap();
         swap(&dir, &new, &old).unwrap();
-        assert_eq!((all(&dir), all(&old)), (vec!["2".to_owned(); 4], vec!["1".to_owned(); 4]));
+        assert_eq!((all(&dir), all(&old)), (vec!["2".to_owned(); PARTS.len()], vec!["1".to_owned(); PARTS.len()]));
         // It does not stay open: the old one comes back.
         come_back(&dir.join("swath.exe"), &old).unwrap();
-        assert_eq!((all(&dir), all(&dir.join("old1"))), (vec!["1".to_owned(); 4], vec!["2".to_owned(); 4]));
+        assert_eq!((all(&dir), all(&dir.join("old1"))), (vec!["1".to_owned(); PARTS.len()], vec!["2".to_owned(); PARTS.len()]));
         swap(&dir, &dir.join("old1"), &old).unwrap();
         fs::remove_dir_all(dir.join("old1")).unwrap();
 
@@ -500,11 +500,11 @@ mod tests {
         fs::create_dir(&next).unwrap();
         let hold = {
             use std::os::windows::fs::OpenOptionsExt;
-            fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("START.md")).unwrap()
+            fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("LICENSES.txt")).unwrap()
         };
         assert!(swap(&dir, &new, &next).is_err());
         drop(hold);
-        assert_eq!((all(&dir), all(&new)), (vec!["2".to_owned(); 4], vec!["3".to_owned(); 4]));
+        assert_eq!((all(&dir), all(&new)), (vec!["2".to_owned(); PARTS.len()], vec!["3".to_owned(); PARTS.len()]));
 
         // A folder with something else in it is not ours.
         fs::create_dir_all(dir.join("old7")).unwrap();

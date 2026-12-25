@@ -26,6 +26,7 @@ done
 cp -R extension/chromium extension/firefox "$app/Contents/Resources/extension/"
 # The add-on that Mozilla has signed, see extension/SIGNING.md. Later nothing can go in: that breaks the signature of the app.
 if [ -e extension/swath.xpi ]; then cp extension/swath.xpi "$app/Contents/Resources/extension/"; fi
+node tools/licences.mjs "$app/Contents/Resources/LICENSES.txt" aarch64-apple-darwin
 sed "s/@VERSION@/$version/" tools/mac/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 

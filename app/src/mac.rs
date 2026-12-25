@@ -636,10 +636,21 @@ pub fn cloak(w: HWND, on: bool) {
     }
 }
 
-/// For the small windows: they come to the person, also beside a program that fills the screen.
+/// A test run can go back to how it was: "move", and for the title too, or try "agent".
+fn before() -> &'static str {
+    static HOW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| std::env::var("SWATH_BEFORE").ok().filter(|_| is_test()).unwrap_or_default());
+    &HOW
+}
+
+/// For the small windows: they are on every desktop, so also on the one the person looks at. "Move to the active one"
+/// is not enough, macOS does that only for a program that is in front.
 pub fn keep_picture(w: HWND) {
     if let Some(w) = ns(w) {
-        w.setCollectionBehavior(NSWindowCollectionBehavior::MoveToActiveSpace | NSWindowCollectionBehavior::FullScreenAuxiliary);
+        if before() == "agent" {
+            app().inspect(|a| _ = a.setActivationPolicy(NSApplicationActivationPolicy::Accessory));
+        }
+        let where_ = if before() == "move" { NSWindowCollectionBehavior::MoveToActiveSpace } else { NSWindowCollectionBehavior::CanJoinAllSpaces };
+        w.setCollectionBehavior(where_ | NSWindowCollectionBehavior::FullScreenAuxiliary);
         BACK.get().inspect(|c| w.setBackgroundColor(Some(&color(*c))));
     }
 }
@@ -796,7 +807,12 @@ pub fn raise(w: HWND) {
 
 /// The text in the menu "Window" and below a minimised window. `window` still finds it by the old title.
 pub fn set_title(w: HWND, title: &str) {
-    ns(w).inspect(|w| w.setTitle(&NSString::from_str(title)));
+    let Some(w) = ns(w) else { return };
+    w.setTitle(&NSString::from_str(title));
+    if before() != "move" {
+        // AppKit lays out the title bar anew, and its own places would be seen until our next frame.
+        keep_buttons(&w);
+    }
 }
 
 /// Brings a window to the front with the keyboard. When macOS refuses, the window still comes above the others,
@@ -921,13 +937,17 @@ pub fn place_buttons(w: HWND, left: f32, middle: f32) {
     ONCE.call_once(|| {
         let again = RcBlock::new(|n: NonNull<NSNotification>| {
             let Some(w) = unsafe { n.as_ref() }.object().and_then(|o| o.downcast::<NSWindow>().ok()) else { return };
-            let at = BUTTONS.with_borrow(|b| b.get(&Retained::as_ptr(&w).cast_mut().cast()).copied());
-            at.inspect(|at| move_buttons(&w, *at));
+            keep_buttons(&w);
         });
         for what in unsafe { [NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidExitFullScreenNotification] } {
             unsafe { NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(Some(what), None, None, &again) };
         }
     });
+}
+
+fn keep_buttons(w: &NSWindow) {
+    let at = BUTTONS.with_borrow(|b| b.get(&(&raw const *w).cast_mut().cast()).copied());
+    at.inspect(|at| move_buttons(w, *at));
 }
 
 fn buttons(w: &NSWindow) -> [Option<Retained<NSButton>>; 3] {

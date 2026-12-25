@@ -139,9 +139,11 @@ fn own_limit_of_one_download() {
     })
     .take(14)
     .collect();
-    let got = (trace[13].0 - trace[3].0) as f64 / (trace[13].3 - trace[3].3).as_secs_f64();
+    // What the server has sent says less: a Mac keeps more and more of it on the way, several MB in the end.
+    let got = (trace[13].1 - trace[3].1) as f64 / (trace[13].3 - trace[3].3).as_secs_f64();
     println!("own limit 2 MB/s: {:.2} MB/s", got / 1e6);
     assert!((1.89e6..2.11e6).contains(&got), "{got:.0} bytes a second: {trace:?}\n{:#?}", s.hits("/f.bin"));
+    assert!(trace[13].0 - trace[13].1 < 8 * MB, "{trace:?}");
     // Off again: the rest comes at full speed.
     rig.send(Command::SetLimit { id, mbps: None });
     rig.finish(id, 10.0, &f);

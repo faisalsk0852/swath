@@ -660,12 +660,15 @@ fn delete_a_partial_download() {
 }
 
 /// See `hooks::hold`.
+#[cfg(windows)]
 fn hold(p: &Path) -> hooks::Locked {
     // Whoever may delete it at the moment would be in the way.
     until(5.0, "the file to hold", || hooks::hold(p).ok())
 }
 
 /// Somebody holds the file while it is to be deleted: for a moment, or for as long as the program runs.
+/// Only Windows minds that.
+#[cfg(windows)]
 #[test]
 fn delete_a_file_that_somebody_holds() {
     let (s, mut rig) = (Server::new(), Rig::new());

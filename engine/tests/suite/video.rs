@@ -617,10 +617,12 @@ fn a_video_that_may_not_go_on_by_itself() {
     rig.wait(id, 10.0, "6 pieces", |d| d.done > 600 * KB as u64);
     rig.restart(|_| {});
     let asks = || asked(&s, "/v", 20).iter().sum::<usize>();
+    // What was asked before the end may still be on its way.
+    thread::sleep(Duration::from_millis(500));
     let before = asks();
     thread::sleep(Duration::from_millis(500));
-    let d = rig.get(id).unwrap();
-    assert!(d.state == State::Paused && !d.carry_on && asks() == before, "{d:#?}");
+    let (d, after) = (rig.get(id).unwrap(), asks());
+    assert!(d.state == State::Paused && !d.carry_on && after == before, "{before} {after} {d:#?}");
     assert!(d.done > 0 && pieces_right(&rig, &pieces) == d.done);
     rig.send(Command::Resume(id));
     finish(&rig, id, std::slice::from_ref(&pieces));

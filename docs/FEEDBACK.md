@@ -60,7 +60,7 @@ The second one keeps the pictures and videos. The same five steps, with three di
 2. "Root Directory": "Edit", choose `service`.
 3. "Environment Variables", all four of the type "Secret" where Vercel asks for it: `ENTRIES_APP` and `FILES_APP` with the numbers, `ENTRIES_KEY` and `FILES_KEY` with all of the text of the `.pem` files (open them with Notepad, Ctrl+A, Ctrl+C), with the lines `BEGIN` and `END`.
 4. "Deploy". The address is the short one below "Domains", which ends with `.vercel.app` and has no random letters in it. The long ones can ask strangers to sign in.
-5. That address goes into `SERVICE` in `app/src/feedback.rs`, without a `/` at the end. The next version of Swath uses it.
+5. That address goes into `SERVICE` in `app/src/feedback.rs`, without a `/` at the end. Since 2026-12-25 it is `https://swath-service.vercel.app`.
 
 **4. Does it work?**
 

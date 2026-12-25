@@ -15,7 +15,7 @@ A calm, fast download manager for Windows, written in Rust.
 
 1. Download `Swath-<version>.zip` from the latest release and unpack it to a folder that can stay where it is.
 2. Start `swath.exe`. Windows may warn, because the program has no paid certificate: "More info", then "Run anyway".
-3. Press "Connect your browser" and follow the small window. [START.md](docs/START.md) shows every step.
+3. Press "Connect your browser". In Firefox you press "Add" once; Chrome and Edge need three short steps, which a small window shows. [START.md](docs/START.md) has them too.
 
 Swath looks for a new version once a day and asks before it installs one. Every version is signed, and Swath refuses anything else.
 

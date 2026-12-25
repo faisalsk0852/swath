@@ -28,7 +28,7 @@ Design approved on 2026-12-25.
 ## Making a version
 
 1. Raise the version in `Cargo.toml`, both manifests and `VERSION` in `background.js`.
-2. `bash tools/dist.sh`, then `node tools/release.mjs`: packs and signs into `release/`, and refuses when versions do not fit, the key is not the one in `update.rs`, or a program holds the name of this PC's user. It uploads nothing.
+2. `bash tools/dist.sh` (it also collects the licences of all libraries into `LICENSES.txt`), then `node tools/release.mjs`: packs and signs into `release/`, and refuses when versions do not fit, the key is not the one in `update.rs`, or a program holds the name of this PC's user. It uploads nothing.
 3. At GitHub: "Draft a new release", tag `v0.2.0`, both files, and the news as a list with "- " in front of each line. That list is "What's new".
 
-Once, before the first version: `node tools/release.mjs key` makes the key in `%USERPROFILE%\.swath-release\key.pem` and prints the public half for `KEY` in `app/src/update.rs`; `HOME` there gets `owner/name`. Whoever loses the key cannot send updates to the people who have Swath, so keep a copy.
+The key was made on 2026-12-25 and lies only on the PC of the owner, in `%USERPROFILE%\.swath-release\key.pem`; its public half is `KEY` in `app/src/update.rs`. Whoever loses the key cannot send updates to the people who have Swath, so keep a copy.

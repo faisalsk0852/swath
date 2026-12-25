@@ -7,7 +7,7 @@ Firefox keeps only add-ons that Mozilla has signed. The signature costs nothing 
 - `swath-firefox-<version>.zip`: the add-on, for the upload form.
 - `swath-firefox-<version>-source.zip`: the sources and `BUILD.md`, for the question about source code.
 
-Nothing has been uploaded. Not run: Mozilla's own check, which starts with the upload.
+Version 0.1.3 was signed on 2026-12-25 and lies in `extension/swath.xpi`; `tools/dist.sh` takes it along. Mozilla's check had one warning, about Firefox for Android, which does not apply. Tested in Firefox: it asks once, keeps the add-on after a new start, and Swath gets downloads and videos.
 
 ## At addons.mozilla.org, with the person's own account
 

@@ -12,9 +12,8 @@
 
 ## Firefox
 
-1. The right page opens. Press "Load Temporary Add-on".
-2. Press Ctrl+V, then Enter.
-3. Firefox forgets it when it closes, until Mozilla has signed the add-on. Then connect again.
+1. Firefox opens and asks whether to add Swath. Press "Add".
+2. That is all. Firefox keeps it.
 
 ## Try this
 

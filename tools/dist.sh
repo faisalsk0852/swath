@@ -15,5 +15,8 @@ for f in swath.exe swath-host.exe; do
   cp "target/release/$f" "dist/Swath/$f" 2>/dev/null || { mv "dist/Swath/$f" "dist/Swath/$f.old" && cp "target/release/$f" "dist/Swath/$f"; }
 done
 cp -r extension/chromium extension/firefox dist/Swath/extension/
+# Signed by Mozilla, so that Firefox keeps it. See extension/SIGNING.md.
+[ ! -f extension/swath.xpi ] || cp extension/swath.xpi dist/Swath/extension/
 cp docs/START.md "dist/Swath/START.md"
+node tools/licences.mjs dist/Swath/LICENSES.txt
 du -sh dist/Swath

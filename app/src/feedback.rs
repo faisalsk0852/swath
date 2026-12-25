@@ -14,7 +14,7 @@ use std::{
 use swath_core::Why;
 
 /// Where the service is. Empty: the buttons open the forms at GitHub, which need an account there.
-const SERVICE: &str = "";
+const SERVICE: &str = "https://swath-service.vercel.app";
 
 /// The service has the same limits.
 pub const LETTERS: usize = 5000;

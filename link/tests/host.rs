@@ -3,7 +3,7 @@ use std::{
     env::consts::EXE_SUFFIX,
     fs,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -11,7 +11,12 @@ use std::{
 const HOST: &str = env!("CARGO_BIN_EXE_swath-host");
 
 fn ask(host: &Path, pipe: &str, len: u32, json: &str) -> String {
-    let mut child = Command::new(host)
+    ask_through(Command::new(host), host, pipe, len, json)
+}
+
+/// `browser` starts the host.
+fn ask_through(mut browser: Command, host: &Path, pipe: &str, len: u32, json: &str) -> String {
+    let mut child = browser
         .env("SWATH_PIPE", pipe)
         .env("SWATH_DATA_DIR", host.with_file_name("data"))
         .stdin(Stdio::piped())
@@ -34,6 +39,59 @@ fn send(host: &Path, pipe: &str, json: &str) -> String {
     ask(host, pipe, json.len() as u32, json)
 }
 
+/// One of the programs in `examples`.
+fn example(name: &str) -> PathBuf {
+    Path::new(HOST).with_file_name("examples").join(format!("{name}{EXE_SUFFIX}"))
+}
+
+/// To the extension Brave looks like Chrome, and Zen like Firefox.
+#[test]
+fn corrects_the_name_that_the_extension_gives() {
+    let pipe = format!("swath-name-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&pipe);
+    fs::create_dir_all(&dir).unwrap();
+    let host = dir.join(format!("swath-host{EXE_SUFFIX}"));
+    fs::copy(HOST, &host).unwrap();
+    let mut app = Command::new(example("fake-app")).env("SWATH_PIPE", &pipe).stdout(Stdio::piped()).spawn().unwrap();
+    let send = |browser: &str, through: &[&str], json: &str| {
+        let exe = dir.join(browser);
+        if !exe.exists() {
+            fs::copy(example("fake-browser"), &exe).unwrap();
+        }
+        let mut start = Command::new(exe);
+        start.args(through).arg(&host);
+        ask_through(start, &host, &pipe, json.len() as u32, json)
+    };
+    let (brave, zen) = if cfg!(windows) { ("brave.exe", "zen.exe") } else { ("Brave Browser", "zen") };
+    let hello = |name: &str| format!(r#"{{"Hello":{{"browser":"{name}"}}}}"#);
+
+    // The app may not be listening yet.
+    let begun = Instant::now();
+    while send(brave, &[], &hello("chrome")) == r#""Refused""# {
+        assert!(begun.elapsed() < Duration::from_secs(5), "no answer from the app");
+    }
+    send(zen, &[], &hello("firefox"));
+    send(if cfg!(windows) { "another.exe" } else { "another" }, &[], &hello("edge"));
+    // As Chromium does it where it is not to start a host directly.
+    let shell: &[&str] = if cfg!(windows) { &["cmd.exe", "/d", "/c"] } else { &[] };
+    send(brave, shell, r#"{"Offer":{"url":"https://example.com/take.zip","browser":"chrome"}}"#);
+    send(brave, &[], r#"{"Offer":{"url":"https://example.com/by-hand.zip"}}"#);
+    send(brave, &[], r#""Show""#);
+
+    let mut heard = String::new();
+    app.stdout.take().unwrap().read_to_string(&mut heard).unwrap();
+    app.wait().unwrap();
+    for name in ["brave", "zen", "edge"] {
+        assert!(heard.contains(&format!("Hello {{ browser: {name:?} }}")), "{name}: {heard}");
+        assert!(dir.join("data").join(format!("hello-{name}")).is_file());
+    }
+    let offer = |file: &str| heard.lines().find(|l| l.contains(file)).unwrap();
+    assert!(offer("take.zip").contains(r#"browser: Some("brave")"#), "{heard}");
+    assert!(offer("by-hand.zip").contains("browser: None"), "the rules for caught downloads would apply: {heard}");
+    assert!(!heard.contains("chrome") && !heard.contains("firefox"), "{heard}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn starts_the_app_and_answers_like_a_browser_expects() {
     let id = std::process::id();
@@ -49,8 +107,7 @@ fn starts_the_app_and_answers_like_a_browser_expects() {
     assert_eq!(send(&host, &pipe, &offer("https://example.com/take.zip")), r#""Refused""#);
     assert!(begun.elapsed() < Duration::from_secs(3));
 
-    let fake = Path::new(HOST).with_file_name("examples").join(format!("fake-app{EXE_SUFFIX}"));
-    fs::copy(fake, dir.join(format!("swath{EXE_SUFFIX}"))).unwrap();
+    fs::copy(example("fake-app"), dir.join(format!("swath{EXE_SUFFIX}"))).unwrap();
 
     // Hello does not start the app, but is noted. An offer starts it.
     assert_eq!(send(&host, &pipe, r#"{"Hello":{"browser":"chrome"}}"#), r#""Refused""#);

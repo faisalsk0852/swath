@@ -6,7 +6,8 @@ use std::{
     thread::sleep,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use swath_link::{FromApp, MAX_MESSAGE, ToApp, browsers::Browser, call, data_dir, state::note_hello};
+use swath_core::{Request, browser};
+use swath_link::{FromApp, MAX_MESSAGE, ToApp, browsers::started_by, call, data_dir, state::note_hello};
 
 /// An offer brings its own limit, `Request::until`; this one is for everything else.
 const WAIT: Duration = Duration::from_secs(9);
@@ -23,13 +24,19 @@ fn main() -> io::Result<()> {
 
 fn answer() -> io::Result<FromApp> {
     let begun = Instant::now();
-    let message = read()?;
+    let mut message = read()?;
     // The browser may have taken long to start us, and it gives up a fixed time after its question.
     let until = if let ToApp::Offer(r) = &message { r.until } else { None };
     let left = || {
         let ours = WAIT.saturating_sub(begun.elapsed());
         until.map_or(ours, |t| ours.min((UNIX_EPOCH + Duration::from_millis(t)).duration_since(SystemTime::now()).unwrap_or_default()))
     };
+    // Without a name the person has asked for it by hand, and that stays so.
+    if let ToApp::Hello { browser } | ToApp::Offer(Request { browser: Some(browser), .. }) = &mut message
+        && let Some(b) = started_by()
+    {
+        *browser = b.id.into();
+    }
     match &message {
         ToApp::Offer(r) if !r.url.starts_with("http://") && !r.url.starts_with("https://") => {
             return Ok(FromApp::Refused);
@@ -56,8 +63,8 @@ fn answer() -> io::Result<FromApp> {
 }
 
 /// The extension in this browser works.
-fn note(browser: &str) {
-    if let Some(b) = Browser::ALL.into_iter().find(|b| b.id() == browser) {
+fn note(id: &str) {
+    if let Some(b) = browser(id) {
         let _ = note_hello(b, &data_dir()); // the answer matters more
     }
 }

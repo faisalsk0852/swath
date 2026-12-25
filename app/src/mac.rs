@@ -348,13 +348,13 @@ pub fn lasting_exe() -> io::Result<PathBuf> {
 /// Opens a browser to connect it, after a press on "Connect". None: it asks the person the rest.
 /// Some: they add the extension by hand, with the help of the setup window.
 pub fn browser_setup(id: &'static str) -> io::Result<Option<Setup>> {
+    let b = swath_core::browser(id).ok_or(io::ErrorKind::NotFound)?;
     let setup = |folder, paste| Some(Setup { browser: id, folder, paste, fresh: true, connected: false });
     #[cfg(feature = "demo")]
-    return Ok(setup("/Applications/Swath.app/Contents/Resources/extension/chromium".into(), format!("{id}://extensions")).filter(|_| id != "firefox"));
+    return Ok(setup("/Applications/Swath.app/Contents/Resources/extension/chromium".into(), b.page.into()).filter(|_| !b.firefox));
     #[cfg(not(feature = "demo"))]
     {
-        use swath_link::browsers::{Connect, connect, extension_dir};
-        let b = browser(id).ok_or(io::ErrorKind::NotFound)?;
+        use swath_link::browsers::{Connect, connect, extension_dir, register};
         let dir = extension_dir(b);
         let host = lasting_exe()?.with_file_name("swath-host");
         if !dir.join("manifest.json").is_file() || !host.is_file() {
@@ -362,9 +362,10 @@ pub fn browser_setup(id: &'static str) -> io::Result<Option<Setup>> {
         }
         if is_test() {
             // No browser: it would open with the person's own profile.
-            return Ok(setup(dir, format!("{id}://extensions")));
+            return Ok(setup(dir, b.page.into()));
         }
-        register_browsers()?;
+        // Only this one: another browser may have a folder that nobody is allowed to write to.
+        register(&host, &data_dir(), std::slice::from_ref(b))?;
         Ok(match connect(b)? {
             Connect::Asked => None,
             Connect::ByHand { folder, paste } => setup(folder, paste),
@@ -431,16 +432,11 @@ define_class!(
     }
 );
 
-#[cfg(not(feature = "demo"))]
-fn browser(id: &str) -> Option<swath_link::browsers::Browser> {
-    swath_link::browsers::Browser::ALL.into_iter().find(|b| b.id() == id)
-}
-
-pub fn has_browser(_id: &str) -> bool {
+pub fn has_browser(id: &str) -> bool {
     #[cfg(feature = "demo")]
-    return true;
+    return crate::demo::has_browser(id);
     #[cfg(not(feature = "demo"))]
-    browser(_id).is_some_and(|b| b.installed())
+    swath_core::browser(id).is_some_and(swath_link::browsers::installed)
 }
 
 /// Also at every start, because the app may have been moved.
@@ -449,7 +445,7 @@ pub fn register_browsers() -> io::Result<()> {
     if is_test() {
         return Ok(());
     }
-    swath_link::browsers::register(&lasting_exe()?.with_file_name("swath-host"), &data_dir())
+    swath_link::browsers::register(&lasting_exe()?.with_file_name("swath-host"), &data_dir(), &swath_core::BROWSERS)
 }
 
 /// What macOS runs at a login. `SMAppService` is newer, but it knows an app by its signature, and one without a

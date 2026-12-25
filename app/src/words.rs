@@ -170,7 +170,7 @@ pub fn refused(delete: bool, w: &Why) -> String {
     format!("{} {reason}", if delete { "Not deleted." } else { "Not moved." })
 }
 
-/// The small line of a browser in Settings. `forgets`: Firefox without a signed add-on.
+/// The small line of a browser in Settings. `forgets`: Firefox and its like without a signed add-on.
 pub fn browser(name: &str, l: Link, on: bool, forgets: bool) -> String {
     match l {
         Link::Never => "Not connected".into(),

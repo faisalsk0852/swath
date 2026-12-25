@@ -2301,6 +2301,38 @@ mod tests {
         assert!(said(&all, "Firefox forgets Swath when it closes. Connect it again.") && !said(&all, "Choose Add"));
     }
 
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_page_shows_the_browsers_that_are_installed() {
+        let mut b = Bench::new("installed", some(), true);
+        b.main.settings = Some(Page::Browsers);
+        b.main.browsers.has = |id| ["brave", "zen"].contains(&id);
+        b.main.browsers.ask = |id| if id == "brave" { Link::Never } else { Link::Gone { open: false } };
+        let page = b.answered();
+        assert!(said(&page, "Connect: Brave") && said(&page, "Zen forgets Swath when it closes. Connect it again."));
+        assert!(!said(&page, "Chrome") && !said(&page, "Edge") && !said(&page, "Firefox"));
+        b.press("Connect: Brave");
+        assert!(b.s.setup.as_ref().is_some_and(|x| x.browser == "brave" && x.paste == "brave://extensions"));
+        b.press("Connect: Zen");
+        assert!(said(&b.answered(), "Waiting for Zen. Choose Add there."), "Zen asks by itself, as Firefox does");
+
+        // Every one there is, in the smallest window: the page scrolls to its end.
+        b.main.browsers.has = |_| true;
+        b.size = vec2(720.0, 440.0);
+        (0..200).for_each(|_| _ = b.draw(vec![]));
+        assert!(said(&b.answered(), "Connect: Floorp"));
+        assert!(b.places["Edit list"].top() > b.size.y);
+        let (unit, phase, source) = (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+        let down = egui::Event::MouseWheel { unit, delta: vec2(0.0, -5000.0), phase, source, modifiers: Modifiers::NONE };
+        b.draw(vec![egui::Event::PointerMoved(pos2(460.0, 300.0)), down]);
+        b.rest();
+        assert!(b.places["Edit list"].bottom() < b.size.y, "{:?}", b.places["Edit list"]);
+
+        b.main.browsers.has = |_| false;
+        (0..200).for_each(|_| _ = b.draw(vec![]));
+        assert!(said(&b.answered(), "No browser to connect"));
+    }
+
     #[test]
     fn one_line_says_that_a_browser_lost_swath() {
         use std::sync::atomic::{AtomicU32, Ordering::Relaxed};

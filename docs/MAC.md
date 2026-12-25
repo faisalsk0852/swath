@@ -52,6 +52,7 @@ Swath has no paid certificate, so macOS stops it once after a download with a br
 ## What macOS forbids
 
 - Since version 27 the folders of other apps in `~/Library/Application Support` are protected, also when the app is not installed. The four folders `NativeMessagingHosts` of Chrome, Edge, Brave and Firefox are the exception. So Swath tells only those browsers about itself that are installed.
+- Most of the others look into one of these four: Brave, Opera and Opera GX into Chrome's, and Zen, Waterfox, LibreWolf and Floorp into Firefox's ([BROWSERS.md](BROWSERS.md) has the sources; [AdGuard](https://adguard.com/kb/adguard-for-mac/solving-problems/browser-assistant-macos-27/) says the same about Opera and Zen). Only Vivaldi and Chromium have a folder of their own, and macOS may refuse it. "Connect" then says so in the row of that browser, and all others work.
 
 ## Not in it
 

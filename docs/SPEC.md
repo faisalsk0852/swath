@@ -1,6 +1,6 @@
 # Swath: build spec and plan
 
-**Goal:** a calm, fast download manager for Windows 11. It fills the person's line (300 Mbps, 37.5 MB/s) whenever the server allows it, takes over downloads from Chrome, Edge and Firefox, and sorts files into folders by type.
+**Goal:** a calm, fast download manager for Windows 11. It fills the person's line (300 Mbps, 37.5 MB/s) whenever the server allows it, takes over downloads from Chrome, Edge, Firefox and browsers built on them, and sorts files into folders by type.
 
 **Approved design:** drawn in Figma first. Pictures of it are in `design/`.
 
@@ -88,11 +88,13 @@ pub fn serve(
 ) -> std::io::Result<Option<Server>>;
 pub fn call(m: &ToApp, wait: Duration) -> std::io::Result<FromApp>;
 pub mod browsers {
-    #[derive(Clone, Copy, PartialEq)] pub enum Browser { Chrome, Edge, Firefox }
-    impl Browser { pub const ALL: [Browser; 3]; pub fn id(self) -> &'static str; pub fn name(self) -> &'static str; pub fn installed(self) -> bool; }
-    /// Writes the host manifests to `data_dir` and the three HKCU keys. Safe to repeat.
-    pub fn register(host_exe: &Path, data_dir: &Path) -> std::io::Result<()>;
-    pub fn extension_dir(browser: Browser) -> PathBuf; // next to the running exe
+    // `swath_core::BROWSERS` has a row for each browser, see BROWSERS.md.
+    pub fn installed(browser: &Browser) -> bool;
+    /// The browser that has started this program: the extension does not know Brave from Chrome.
+    pub fn started_by() -> Option<&'static Browser>;
+    /// Tells those of `browsers` that are installed where the host is. Safe to repeat.
+    pub fn register(host_exe: &Path, data_dir: &Path, browsers: &[Browser]) -> std::io::Result<()>;
+    pub fn extension_dir(browser: &Browser) -> PathBuf; // next to the running exe
 }
 ```
 

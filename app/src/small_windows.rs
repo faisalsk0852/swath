@@ -1861,22 +1861,23 @@ fn files(ui: &mut Ui, a: &mut AddLink, good: &[&str], s: &mut Shared) {
     };
     let count = if asking + here == 0 { good.len() } else { asking + here };
     file(ui, &format!("{count} file{}", if count == 1 { "" } else { "s" }), &about, icon::ALL);
-    // By itself it has room for its question.
-    const LATER: &str = "This page needs a helper. It comes next.";
-    let failed: Vec<_> = a
+    let left_out: Vec<_> = a
         .found
         .iter()
         .filter_map(|f| match (&f.result, f.page(&s.engine)) {
-            (Some(Err(w)), _) => Some((f, refused(w))),
-            (_, Some(Search::NeedsHelper(_))) => Some((f, LATER.into())),
+            (Some(Err(w)), _) => Some((format!("{}: {}", name_in(&f.url), refused(w)), c.failed)),
+            // By itself it has room for its question.
+            (_, Some(Search::NeedsHelper(_))) => {
+                Some((format!("{} needs a helper. Swath asks next.", host(&f.url).unwrap_or_default()), c.text_2))
+            }
             _ => None,
         })
         .collect();
-    for (f, w) in failed.iter().take(4) {
-        kit::text_cut(ui, &format!("{}: {w}", name_in(&f.url)), Font::Caption, c.failed, ui.available_width());
+    for (line, color) in left_out.iter().take(4) {
+        kit::text_cut(ui, line, Font::Caption, *color, ui.available_width());
     }
-    if failed.len() > 4 {
-        kit::text(ui, &format!("and {} more", failed.len() - 4), Font::Caption, c.failed);
+    if left_out.len() > 4 {
+        kit::text(ui, &format!("and {} more", left_out.len() - 4), Font::Caption, c.text_2);
     }
     let mut dir = a.dir.clone().unwrap_or_default();
     if save_in(ui, &mut dir, Some("Sorted by type"), s) {
@@ -3236,7 +3237,7 @@ mod tests {
         b.s.add = AddLink { open: true, ..Default::default() };
         b.s.add.paste("https://example.org/a.zip https://example.org/b.zip https://vimeo.com/76979871");
         let (said, _) = add_until(&mut b, "4.2 GB together");
-        assert!(said.contains("2 files") && said.contains("76979871: This page needs a helper.") && !said.contains("Get it"), "{said}");
+        assert!(said.contains("2 files") && said.contains("vimeo.com needs a helper. Swath asks next.") && !said.contains("Get it"), "{said}");
         let mut a = std::mem::take(&mut b.s.add);
         a.press(Go::Download, &b.s, &b.ctx);
         b.s.add = a;

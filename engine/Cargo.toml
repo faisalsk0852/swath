@@ -18,10 +18,14 @@ windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_JobObjects",
     "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
 ] }
 
@@ -43,6 +47,12 @@ rustls-graviola = "0.4"
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 rcgen = { version = "0.14", default-features = false }
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+
+# Stands in for yt-dlp.
+[[bin]]
+name = "stand-in"
+path = "src/bin/stand-in.rs"
+required-features = ["hooks"]
 
 [features]
 # Stands in for a full disk, a missing network, the Recycle Bin and a certificate. Never in the app.

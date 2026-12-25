@@ -82,6 +82,8 @@ pub struct Rec {
     pub browser: Option<String>,
     pub referrer: Option<String>,
     pub user_agent: Option<String>,
+    #[serde(default)]
+    pub page: Option<String>,
     /// Asked for with the button on a video.
     #[serde(default)]
     pub video: bool,
@@ -122,6 +124,7 @@ impl Rec {
             browser: None,
             referrer: None,
             user_agent: None,
+            page: None,
             video: false,
             stream: None,
         }
@@ -475,7 +478,7 @@ impl Job {
             id: r.id,
             name: r.name.clone(),
             url: r.url.clone(),
-            host: Url::parse(&r.url).ok().and_then(|u| u.host_str().map(Into::into)).unwrap_or_default(),
+            host: Url::parse(r.page.as_ref().unwrap_or(&r.url)).ok().and_then(|u| u.host_str().map(Into::into)).unwrap_or_default(),
             dir: r.dir.clone(),
             size: r.size,
             done,

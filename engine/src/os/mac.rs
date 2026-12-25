@@ -13,9 +13,14 @@ use std::{
     os::{
         fd::AsRawFd,
         macos::fs::MetadataExt,
-        unix::{ffi::OsStrExt, fs::FileExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{FileExt, PermissionsExt},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
+    process::{Child, Command},
     ptr::null_mut,
     sync::{
         Mutex,
@@ -325,6 +330,46 @@ pub fn online() -> bool {
         // Not known, so nobody should say that it is offline.
         Err(_) => true,
     })
+}
+
+// Another program
+
+/// A program with all that it starts. Dropping this ends every one of them.
+// shortcut: when Swath itself is killed, the program goes on until it has its answer, some seconds. Let it watch
+// a pipe when that turns out to matter.
+pub struct Tree {
+    pub child: Child,
+}
+
+impl Tree {
+    /// In a group of its own, so that one signal reaches all.
+    pub fn start(mut c: Command) -> io::Result<Tree> {
+        Ok(Tree { child: c.process_group(0).spawn()? })
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        // SAFETY: only a signal, to the group that `start` has made.
+        unsafe { libc::killpg(self.child.id() as i32, libc::SIGKILL) };
+        _ = self.child.wait();
+    }
+}
+
+/// A new file is not allowed to be started.
+pub fn may_run(path: &Path) -> io::Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+pub fn sha256(data: &[u8]) -> Option<[u8; 32]> {
+    // CommonCrypto, in the library that every program has.
+    unsafe extern "C" {
+        fn CC_SHA256(data: *const u8, len: u32, md: *mut u8) -> *mut u8;
+    }
+    let (length, mut sum) = (u32::try_from(data.len()).ok()?, [0; 32]);
+    // SAFETY: `data` and `sum` are as long as this says.
+    unsafe { CC_SHA256(data.as_ptr(), length, sum.as_mut_ptr()) };
+    Some(sum)
 }
 
 // The rest

@@ -349,10 +349,12 @@ impl MainWindow {
         let c = kit::colors(ui.ctx());
         let area = ui.max_rect();
         let now = ui.input(|i| i.time);
+        // A page that a browser has handed over has a window of its own, and the box stays as it is.
+        let elsewhere = s.add.alone.then(|| std::mem::take(&mut s.add));
         let mut a = std::mem::take(&mut s.add);
         // Links that Swath asks about need no typing, so Download gets the keyboard then.
-        let mut write = s.adding && !a.focus;
-        if std::mem::take(&mut s.adding) {
+        let mut write = s.adding && !a.focus && elsewhere.is_none();
+        if elsewhere.is_none() && std::mem::take(&mut s.adding) {
             let pasted = |i: &mut egui::InputState| {
                 let at = i.events.iter().position(|e| matches!(e, Event::Paste(t) if is_link(t)))?;
                 if let Event::Paste(t) = i.events.remove(at) { Some(t) } else { None }
@@ -402,26 +404,28 @@ impl MainWindow {
                     let field = small::links_field(ui, &mut a, "Paste a link to download", 16.0, 113.0, 10.0);
                     let line = if has { Stroke::new(2.0, c.text) } else { Stroke::new(1.0, c.outline) };
                     ui.painter().rect_stroke(field, 10.0, line, StrokeKind::Inside);
-                    let ready = kit::come_in(ui, t, vec2(0.0, 6.0), |ui| {
+                    let next = kit::come_in(ui, t, vec2(0.0, 6.0), |ui| {
                         if has {
                             return ui.with_layout(Layout::top_down(Align::Min), |ui| small::links_below(ui, &mut a, "", s)).inner;
                         }
                         kit::text(ui, "Paste several links to add them all at once.", Font::Caption, c.text_2);
-                        false
+                        small::Next::Files(false)
                     });
+                    let ready = matches!(next, small::Next::Files(true) | small::Next::GetHelper);
                     // Lies in the field, but the files below say whether it can be pressed.
                     let place = Rect::from_min_size(field.right_bottom() - vec2(106.0, 44.0), vec2(97.0, 36.0));
                     let mut inside = ui.new_child(UiBuilder::new().id_salt("go").max_rect(place));
                     kit::surface(&mut inside, c.canvas_tone);
                     let kind = if has { Kind::Main } else { Kind::Tone };
-                    let button = |ui: &mut Ui| kit::button_sized(ui, "Download", kind, Font::BodyStrong, place.size());
+                    let label = small::main_button(next);
+                    let button = |ui: &mut Ui| kit::button_sized(ui, label, kind, Font::BodyStrong, place.size());
                     let yes = inside.add_enabled_ui(ready || !has, button).inner;
                     if std::mem::take(&mut a.focus) {
                         yes.request_focus();
                     }
                     // Without a link the button leads to the place for it.
                     write |= yes.clicked() && !has;
-                    go = ready && !deaf && (yes.clicked() || enter);
+                    go = a.is_ready(next, now) && !deaf && (yes.clicked() || enter) && a.main(next, s).is_some();
                 });
                 ui.data_mut(|d| d.insert_temp(id, r.response.rect.height()));
             });
@@ -438,7 +442,14 @@ impl MainWindow {
         if had && (esc || a.links.is_empty()) {
             std::mem::take(&mut a).close(s);
         }
-        s.add = a;
+        s.add = match elsewhere {
+            Some(mut page) if has => {
+                page.paste(&a.links);
+                page.alone = false;
+                page
+            }
+            page => page.unwrap_or(a),
+        };
 
         let t = kit::blend(ui.ctx(), id.with("connect"), connects, motion::PAGE);
         if t > 0.0 {
@@ -1959,7 +1970,7 @@ mod tests {
                 ctx.all_styles_mut(|s| s.animation_time = 0.0);
             }
             let (snapshot, settings) = (engine.snapshot(), engine.settings());
-            let s = Shared { engine, snapshot, settings, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, refused: Default::default(), updates: Default::default(), feedback: Default::default() };
+            let s = Shared { engine, snapshot, settings, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, found: None, refused: Default::default(), updates: Default::default(), feedback: Default::default() };
             let mut b = Self { ctx, s, main: MainWindow::default(), list, front: false, size: vec2(960.0, 620.0), places: HashMap::new(), frame: 0, dir };
             b.main.browsers.ask = |_| Link::Never;
             b.main.browsers.has = |_| true;

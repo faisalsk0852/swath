@@ -26,11 +26,17 @@ pub static BIN: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(vec![]);
 /// Minutes after midnight for the engine with this data folder.
 pub static CLOCK: Mutex<Option<HashMap<PathBuf, u16>>> = Mutex::new(None);
 
+/// For the engine with this data folder: where yt-dlp comes from, and how long it may think about a page.
+pub static HELPER: Mutex<Vec<(PathBuf, String, Duration)>> = Mutex::new(vec![]);
+
 /// How much longer each save takes for the engine with this data folder.
 pub static SLOW_SAVE: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(vec![]);
 /// Joining in this folder hangs, whatever anyone wants, for as long as this is on the list.
 pub static HANG: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
 
+pub fn helper(folder: &Path) -> Option<(String, Duration)> {
+    HELPER.lock().unwrap().iter().find(|h| folder.starts_with(&h.0)).map(|h| (h.1.clone(), h.2))
+}
 pub fn slow_save(data_dir: &Path) {
     let wait = SLOW_SAVE.lock().unwrap().iter().find(|s| s.0 == data_dir).map(|s| s.1);
     wait.into_iter().for_each(std::thread::sleep);

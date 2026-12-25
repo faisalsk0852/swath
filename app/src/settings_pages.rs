@@ -2,7 +2,7 @@
 use crate::{
     feedback::{self, Topic},
     kit::{self, Font, Kind, icon, motion},
-    shared::{Browsers, Link, Setup, Shared, is_connected},
+    shared::{Browsers, Engine, Link, Setup, Shared, is_connected},
     small_windows::{check, sent_host},
     update::{self, Step, VERSION},
     win,
@@ -105,7 +105,7 @@ pub fn show(ui: &mut Ui, page: Page, state: &mut State, s: &mut Shared, links: &
         Page::Speed => speed(ui, state, &mut new),
         Page::Downloads => downloads(ui, &mut new),
         Page::Folders => folders(ui, state, &mut new),
-        Page::Browsers => browsers(ui, state, &mut new, &mut s.setup, links),
+        Page::Browsers => browsers(ui, state, &mut new, &mut s.setup, links, &s.engine),
         Page::About => about(ui, &mut new, s),
     }
     if new != *s.settings {
@@ -635,7 +635,7 @@ pub fn connect(ctx: &egui::Context, id: &'static str, state: &mut State, setup: 
     state.failed.is_none()
 }
 
-fn browsers(ui: &mut Ui, state: &mut State, s: &mut Settings, setup: &mut Option<Setup>, links: &Browsers) {
+fn browsers(ui: &mut Ui, state: &mut State, s: &mut Settings, setup: &mut Option<Setup>, links: &Browsers, engine: &Engine) {
     let c = kit::colors(ui.ctx());
     kit::card(ui, |ui| {
         let mut none = true;
@@ -688,6 +688,16 @@ fn browsers(ui: &mut Ui, state: &mut State, s: &mut Settings, setup: &mut Option
         switch(ui, "Bring the window to the front", "When you click a download in a browser.", &mut s.bring_to_front);
         let about = "It appears when the mouse is over a video. Not on YouTube, and not for protected videos.";
         switch(ui, "Show a download button on videos", about, &mut s.video_button);
+        let helper = engine.helper().map(words::size);
+        let about = match &helper {
+            Some(size) => format!("With the free helper yt-dlp, {size}. It keeps itself up to date."),
+            None => "The free helper yt-dlp comes when a page needs it.".into(),
+        };
+        kit::setting(ui, "Videos from 1,800 more sites", &about, |ui| {
+            if helper.is_some() && kit::button(ui, "Remove", Kind::Tone, true).accessible_name("Remove yt-dlp").clicked() {
+                engine.remove_helper();
+            }
+        });
         const MB: u64 = 1024 * 1024;
         let sizes = [(0, "None"), (MB, "Under 1 MB"), (5 * MB, "Under 5 MB"), (20 * MB, "Under 20 MB"), (100 * MB, "Under 100 MB")];
         pick(ui, "Leave small files to the browser", "", &mut s.min_catch_bytes, &sizes);

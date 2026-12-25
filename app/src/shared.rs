@@ -28,6 +28,8 @@ pub struct Shared {
     pub new_link: Option<swath_core::Id>,
     /// Download was pressed for this new file and no other. Its small window opens.
     pub started: Option<swath_core::Id>,
+    /// The video of a web page, found just now. The window with its qualities opens.
+    pub found: Option<swath_core::Id>,
     pub copied: Copied,
     /// The setup window is open for this browser.
     pub setup: Option<Setup>,

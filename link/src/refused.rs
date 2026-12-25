@@ -2,7 +2,8 @@
 use std::{fs, io, path::Path};
 use swath_core::{date, host, now};
 
-/// In the data folder. No line for a click means that the extension itself found nothing to ask for.
+/// In the data folder. No line for a click, and no window either, means that the extension itself found nothing to
+/// ask for.
 pub const FILE: &str = "refused-videos.txt";
 const LINES: usize = 20;
 

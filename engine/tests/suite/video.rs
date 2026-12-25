@@ -362,8 +362,7 @@ fn a_list_that_came_with_the_request() {
 
     // The rules for links count for those in it too.
     let bad = list.replace(&first, "https://r1.googlevideo.com/a.mp4");
-    let why = rig.offer(Request { list: Some(bad), ..video(&first) }, WAIT).unwrap_err();
-    assert!(matches!(&why, Why::Other(w) if w.contains("YouTube")), "{why:?}");
+    assert_eq!(rig.offer(Request { list: Some(bad), ..video(&first) }, WAIT), Err(Why::YouTube));
 }
 
 #[test]
@@ -385,7 +384,7 @@ fn refuses_what_it_should() {
         let r = why("/v/bad.m3u8", &good.replace("2.ts", bad));
         assert!(matches!(r, Why::BadLink | Why::Other(_)), "{bad}: {r:?}");
     }
-    let tube = |w: Why| assert!(matches!(&w, Why::Other(w) if w.contains("YouTube")), "{w:?}");
+    let tube = |w: Why| assert_eq!(w, Why::YouTube);
     tube(why("/v/tube.m3u8", &good.replace("2.ts", "https://r1.googlevideo.com/2.ts")));
     tube(rig.offer(video("https://www.youtube.com/watch?v=1"), WAIT).unwrap_err());
     let to_tube = s.serve("/tube.mp4", &File::new(1), |_, r| *r = Reply::redirect("https://youtu.be/1"));

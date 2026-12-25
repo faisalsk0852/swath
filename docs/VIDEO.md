@@ -8,7 +8,7 @@ Approved on 2026-12-25. Figma page "Zen design", section "7 Video from websites"
 3. "Download" carries on, "Cancel" deletes at once, another quality starts that one instead.
 4. The file is one MP4 (or M4A for sound only) and is sorted by type: Video, or Music for sound only.
 
-**When there is no button.** On YouTube, on protected videos (Vimeo now protects free videos too) and on videos under 200 x 120 points. Tabs that were open before the browser was connected do get it (Chrome and Edge since 0.1.1, Firefox by itself). After an update of the extension, a tab that is open has to be loaded again.
+**When there is no button.** On YouTube, on protected videos (Vimeo now protects free videos too) and on videos under 200 x 120 points. Tabs that were open before the browser was connected do get it (Chrome and Edge since 0.1.1, Firefox by itself). After an update of the extension, a tab that is open has to be loaded again. The address of the page in "Add a link" often works where the button does not, see `SITES.md`.
 
 **Checked on real websites (2026-12-25, extension 0.1.1, test profile).** Button shows: Twitch recordings, TED, Facebook (public video, not signed in), W3Schools, the demo pages of hls.js and dash.js. The whole way to a playing file: one Twitch recording, 1080p with sound. Not reachable for the test: Reddit, X, TikTok, Instagram and Dailymotion turned the test browser away.
 
@@ -16,16 +16,17 @@ Approved on 2026-12-25. Figma page "Zen design", section "7 Video from websites"
 
 **Never**
 - Encrypted or copy-protected media: any `EXT-X-KEY` or `EXT-X-SESSION-KEY` with a method other than `NONE`, any DASH `ContentProtection`, any page video with `mediaKeys`. Say "This video is copy-protected, so it can't be downloaded." No keys are ever fetched.
-- YouTube (`youtube.com`, `youtube-nocookie.com`, `youtu.be`, `googlevideo.com`): no button there, and the app refuses these hosts for `video` requests. Its terms do not allow downloads.
+- YouTube (`youtube.com`, `youtube-nocookie.com`, `youtu.be`, `googlevideo.com` and the others in `swath_core::is_youtube`): no button there, and the app refuses these hosts, and mirrors that pass YouTube's files on, for `video` requests. Its terms do not allow downloads.
 - Live streams (no `EXT-X-ENDLIST`, or DASH `type="dynamic"`): "This is a live video. It can be downloaded once it has ended."
 
 **Limits of the first version:** H.264 or H.265 with AAC, because these fit into MP4 without re-encoding. Other formats are left out of the choices; when nothing is left, say so. No subtitles.
 
-**When it did not work.** The page only says "Swath can't download this video". Why is in `refused-videos.txt` in the data folder: `~/Library/Application Support/Swath` on the Mac, `%APPDATA%\Swath` on Windows. It keeps the last 20, each with the time (UTC), the host of the link, the reason and how long that took; never the rest of the link or the title of the page (`link/src/refused.rs`).
+**When it did not work.** The page only says "Swath can't download this video", or a window tells how Swath looks for the video on the page itself (`SITES.md`) and finds none. Why is in `refused-videos.txt` in the data folder: `~/Library/Application Support/Swath` on the Mac, `%APPDATA%\Swath` on Windows. It keeps the last 20, each with the time (UTC), the host of the link, the reason and how long that took; never the rest of the link or the title of the page (`link/src/refused.rs`).
 - "Connection dropped" within a second: the server hung up. After 7 s: it was too slow.
 - "TLS 1.3": the server speaks nothing older, and on the Mac Swath uses Apple's Secure Transport, which ends at 1.2. None of 85 well-known hosts for video was like that (2026-12-25).
 - "No answer from Swath": `swath-host` did not reach the app, or not in time.
-- No new line after a click: nobody asked Swath. The extension itself found no list that surely belongs to the video.
+- "Its page": what came of looking there, after the reason of the link itself. "yt-dlp is not here": the person closed the window that asked for it. While the window is open, and when it is closed during the look, there is no line.
+- No new line after a click, and no window: nobody asked Swath. The extension itself found no list that surely belongs to the video.
 
 Seen on 2026-12-25, on Windows: Dailymotion's player, also inside other sites such as Euronews, gets the button, and then its server says 403. It does that to every request that writes `accept`, `accept-encoding` or `user-agent` in small letters, as our HTTP library does. Not changed: it looks like a rule against programs, and whether Swath should pass it is the owner's decision.
 

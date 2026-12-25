@@ -28,7 +28,7 @@
 | Crate | Owns | Files |
 |---|---|---|
 | `swath-core` | shared types and settings | `core/` |
-| `swath-engine` | download engine | `engine/` |
+| `swath-engine` | download engine, videos of web pages (`docs/SITES.md`) | `engine/` |
 | `swath-media` | video playlists, joining pieces (`docs/VIDEO.md`) | `media/` |
 | `swath-link` | pipe between browser host and app, browser registration, `swath-host.exe`, extension | `link/`, `extension/` |
 | `swath` | windows, tray, settings, notifications | `app/` |
@@ -48,7 +48,11 @@ impl Engine {
     /// Ok: the download is in the list with `saved: false`; it is already running when
     /// `start_before_save` is on. Err: nothing was added, the browser should carry on.
     pub fn offer(&self, r: Request, wait: Duration) -> Result<Id, Why>;
-    /// Stops connections and saves state. Blocks until done, at most 5 s.
+    /// For a link that opens a web page (`Why::WebPage`): looks for its video with yt-dlp, see docs/SITES.md.
+    pub fn look(&self, page: &str) -> Id;
+    pub fn looking(&self, id: Id) -> Option<Search>;
+    pub fn forget(&self, id: Id);
+    /// Stops connections and saves state. Blocks until done, at most 6 s.
     pub fn stop(&self);
 }
 ```
@@ -103,7 +107,7 @@ pub mod browsers {
 - Extension: one `background.js`, two manifests (Chrome and Edge; Firefox), built into `extension/chromium` and `extension/firefox` by a small script. Fixed extension ID through `key`. The private key is not kept.
 - Chrome and Edge: hold in `downloads.onDeterminingFilename`, offer, wait at most 10 s. Accepted: cancel and erase. Anything else: `suggest()` and the browser carries on. Firefox: blocking `webRequest.onHeadersReceived`, cancel only after acceptance.
 - Leave to the browser: anything but GET, `blob:`, `data:`, files under `min_bytes`, sites in `skip_sites`, clicks with Alt held, and every failure.
-- Right-click menu item on links: "Download with Swath".
+- Right-click menu item on links: "Download with Swath". When the link opens a web page, Swath looks for its video (`docs/SITES.md`).
 
 ## App (`app/`)
 

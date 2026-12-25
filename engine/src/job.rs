@@ -22,6 +22,8 @@ pub const MIB: u64 = 1 << 20;
 /// The end of a file whose size the server did not tell.
 pub const UNKNOWN: u64 = u64::MAX;
 const NO_ETA: u64 = u64::MAX;
+/// Bytes a part must have to be halved right at the start, when nobody knows yet how fast it is.
+const AT_ONCE: u64 = 16 * MIB;
 
 /// A file or folder and its id, see `file::id`.
 pub type At = (PathBuf, String);
@@ -293,6 +295,28 @@ pub fn merge(parts: &mut Vec<Arc<Part>>) {
     *parts = out;
 }
 
+/// Halves the longest part again and again, for up to `most` connections that start together.
+pub fn cut(parts: &mut Vec<Arc<Part>>, most: usize) {
+    while parts.len() < most {
+        let longest = parts.iter().enumerate().max_by_key(|(_, p)| p.left()).filter(|(_, p)| p.left() >= AT_ONCE);
+        let Some((i, half)) = longest.and_then(|(i, p)| Some((i, p.split()?))) else { return };
+        parts.insert(i + 1, half);
+    }
+}
+
+/// The first part that nobody works on. When `cut` made more of them than the server takes connections, it gets
+/// its neighbours too, up to a fair share: each new request is one that a strict server may refuse.
+pub fn unclaimed(parts: &mut Vec<Arc<Part>>, most: usize) -> Option<Arc<Part>> {
+    let n = parts.iter().position(|p| !p.live() && !p.full())?;
+    let fair = parts.iter().map(|p| p.left()).sum::<u64>() / most as u64;
+    let new = |p: &Part| !p.live() && p.kept() == 0;
+    while n + 1 < parts.len() && new(&parts[n]) && new(&parts[n + 1]) && parts[n + 1].end() - parts[n].start <= fair / 8 * 9 {
+        let next = parts.remove(n + 1);
+        parts[n] = Part::new(parts[n].start, next.end(), 0);
+    }
+    Some(parts[n].clone())
+}
+
 /// Parts from disk, or None when they cannot be right. After a crash each one steps back a bit,
 /// but not when there was nothing left to write: complete is saved only after the last flush.
 fn restore(saved: &[(u64, u64, u64)], size: Option<u64>, crashed: bool) -> Option<Vec<Arc<Part>>> {
@@ -503,6 +527,22 @@ mod tests {
     }
 
     #[test]
+    fn cut_as_the_size_is_worth() {
+        let cut = |size, most| {
+            let mut parts = vec![Part::new(0, size, 0)];
+            super::cut(&mut parts, most);
+            assert!(parts.windows(2).all(|w| w[0].end() == w[1].start) && parts.last().unwrap().end() == size);
+            (parts.len(), parts.iter().map(|p| p.left()).min().unwrap())
+        };
+        assert_eq!(cut(300_000_000, 32), (32, 300_000_000 / 32));
+        assert_eq!(cut(300_000_000, 4), (4, 75_000_000));
+        assert_eq!(cut(2000 * MIB, 20).0, 20);
+        // A small file is not worth many.
+        assert_eq!([0, 1, 16 * MIB - 1, 16 * MIB, 40 * MIB].map(|size| cut(size, 32).0), [1, 1, 1, 2, 4]);
+        assert_eq!(cut(UNKNOWN, 32).0, 1);
+    }
+
+    #[test]
     fn a_broken_connection_keeps_only_written_bytes() {
         let p = Part::new(100, 100 + 4 * MIB, 0);
         p.claim();
@@ -520,6 +560,25 @@ mod tests {
         let mut v = vec![p(0, 10, 10), p(10, 20, 10), p(20, 30, 5), p(30, 40, 10), p(40, 50, 10)];
         merge(&mut v);
         assert_eq!(spans(&v), [(0, 20, 20), (20, 30, 5), (30, 50, 20)]);
+    }
+
+    #[test]
+    fn a_server_with_few_connections_gets_long_parts() {
+        let mut v = vec![Part::new(0, 300_000_000, 0)];
+        cut(&mut v, 32);
+        // The first ones go on, the others were refused.
+        v[..4].iter().for_each(|p| p.live.store(true, Relaxed));
+        assert_eq!(unclaimed(&mut v.clone(), 32).unwrap().left(), 300_000_000 / 32);
+        v[..4].iter().for_each(|p| p.got.store(p.left(), Relaxed));
+        for _ in 0..4 {
+            let p = unclaimed(&mut v, 4).unwrap();
+            assert_eq!(p.left(), 300_000_000 / 32 * 7);
+            p.live.store(true, Relaxed);
+        }
+        assert!(unclaimed(&mut v, 4).is_none() && v.windows(2).all(|w| w[0].end() == w[1].start));
+        // What has begun stays as it is.
+        let mut v = [(0, 10, 0), (10, 20, 1), (20, 30, 0)].map(|(s, e, d)| Part::new(s, e, d)).to_vec();
+        assert_eq!((unclaimed(&mut v, 1).unwrap().end(), v.len()), (10, 3));
     }
 
     #[test]

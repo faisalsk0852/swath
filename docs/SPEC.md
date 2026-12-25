@@ -55,7 +55,7 @@ impl Engine {
 
 Rules:
 - First request is the real GET with `Range: bytes=0-`. 206 with a valid `Content-Range` means parts work; 200 carries on as a single stream. HTTP/1.1 only, one TCP connection per part, `Accept-Encoding: identity`.
-- Connections ramp 1, 2, 4, 8, 16, 32 up to `max_connections`. Stop ramping when a step adds under 10%. On 429, 503 or refused connections: halve, honour `Retry-After` (seconds or date), and remember the cap for that host while the app runs.
+- A new file is halved again and again while a part has 16 MiB, up to `max_connections` parts, and all of them start at once. From there the connections double, and stop when a step adds under 10%. Under a speed limit, for a video in pieces and when a download carries on, that begins with one. On 429, 503 or refused connections: halve, or go down to as many as the server took when that is fewer, honour `Retry-After` (seconds or date), and remember the cap for that host while the app runs.
 - An idle connection takes the back half of the part with the longest time left; both halves at least 1 MiB and time left over 3 s. Restart a connection below 0.3 of the mean for 5 s.
 - Timeouts: connect 15 s, headers 30 s, no data 15 s.
 - Data goes with positioned writes of up to 1 MiB into `<name>.swathpart` in the target folder: sparse, then `set_len`. Check free space first. On finish: flush, close, rename. Another drive: copy, then delete. Never overwrite an existing file unless `IfExists::Replace`; pick `name (1).ext` without a race.

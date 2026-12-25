@@ -9,7 +9,7 @@ const SECOND: Duration = Duration::from_secs(1);
 /// Twice as long after each look that changed nothing.
 const PATIENCE: Duration = Duration::from_secs(15);
 
-/// How many connections to use: twice as many each time that was worth it.
+/// How many connections to use: so many to begin with, and twice as many each time that was worth it.
 pub struct Ramp {
     pub target: usize,
     /// The target before the last step, and the speed it brought.
@@ -48,6 +48,11 @@ impl Default for Ramp {
 }
 
 impl Ramp {
+    /// Begins with so many at once.
+    pub fn from(target: usize) -> Ramp {
+        Ramp { target, ..Default::default() }
+    }
+
     /// More than this many are of no use.
     pub fn enough(&self) -> usize {
         if self.settled.is_some() { self.target } else { usize::MAX }
@@ -206,6 +211,13 @@ mod tests {
         // The server slows each connection down after a while.
         ride(&mut r, &mut t, 10, false, |n| n * 1_000_000);
         assert_eq!(r.target, 32);
+        // From several at once it goes on in the same way.
+        let (mut r, mut t) = (Ramp::from(4), new().1);
+        ride(&mut r, &mut t, 1, false, |n| n * 1_000_000);
+        assert_eq!(r.target, 32);
+        let (mut r, mut t) = (Ramp::from(4), new().1);
+        ride(&mut r, &mut t, 10, false, |_| 30_000_000);
+        assert!(r.target <= 8 && r.enough() <= 8, "{}", r.target);
         // A limit goes away.
         let (mut r, mut t) = new();
         ride(&mut r, &mut t, 10, true, |_| 1_000_000);

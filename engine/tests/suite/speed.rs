@@ -67,6 +67,30 @@ fn slow_connections_add_up() {
     assert!(sent < f.size * 104 / 100, "{sent} sent for {}", f.size);
 }
 
+/// Step by step costs over a second at every start.
+#[test]
+fn a_big_file_gets_all_connections_at_once() {
+    // (size, speed limit, connections before the first look at the speed)
+    for (size, limit_on, want) in [(300 * MB, false, 32), (20 * MB, false, 2), (10 * MB, false, 1), (300 * MB, true, 1)] {
+        let (s, rig) = (Server::new(), Rig::with(|s| (s.limit_on, s.limit_mbps) = (limit_on, 100)));
+        let f = File::new(size).rate(MB * 12 / 10);
+        let id = rig.add(&s.file("/f.bin", &f));
+        let first = until(5.0, "asked", || s.hits("/f.bin").first().cloned()).req.at;
+        thread::sleep(Duration::from_millis(1000).saturating_sub(first.elapsed()));
+        let hits = s.hits("/f.bin");
+        let ms: Vec<_> = hits.iter().map(|h| (h.req.at - first).as_millis()).collect();
+        println!("{} MB, limit {limit_on}: asked after {ms:?} ms", size / MB);
+        assert!(ms.iter().filter(|t| **t < 200).count() <= want && ms.len() >= want, "{ms:?}");
+        if want == 32 {
+            // Each one asks for its part and no more, so nobody has to hang up on the server.
+            let mut asked: Vec<_> = hits[1..].iter().map(|h| h.req.range.unwrap()).collect();
+            asked.sort();
+            assert!(asked.windows(2).all(|w| w[0].1 == Some(w[1].0 - 1)), "{asked:?}");
+        }
+        rig.send(Command::Cancel(id));
+    }
+}
+
 #[test]
 fn limit_of_100_mbps_holds() {
     let (s, rig) = (Server::new(), Rig::with(|s| (s.limit_on, s.limit_mbps) = (true, 100)));

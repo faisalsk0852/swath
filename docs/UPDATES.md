@@ -27,7 +27,7 @@ Design approved on 2026-12-25.
 
 ## Making a version
 
-1. Raise the version in `Cargo.toml`, both manifests and `VERSION` in `background.js`.
+1. Raise the version in `Cargo.toml`. When something in the extension has changed, give both manifests and `VERSION` in `background.js` the same number, and let Mozilla sign the add-on again (`extension/SIGNING.md`). Else it keeps its number.
 2. `bash tools/dist.sh` (it also collects the licences of all libraries into `LICENSES.txt`), then `node tools/release.mjs`: packs and signs into `release/`, and refuses when versions do not fit, the key is not the one in `update.rs`, or a program holds the name of this PC's user. It uploads nothing.
 3. At GitHub: "Draft a new release", tag `v0.2.0`, both files, and the news as a list with "- " in front of each line. That list is "What's new".
 

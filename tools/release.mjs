@@ -35,9 +35,11 @@ if (process.argv[2] === 'key') {
   process.exit();
 }
 
+/** The extension keeps its number while nothing in it changes, so that Mozilla need not sign it again. */
+const fits = (manifest) => JSON.parse(manifest).version.localeCompare(version, 'en', { numeric: true }) <= 0;
 const version = read('Cargo.toml').match(/^version = "([^"]+)"/m)[1];
 for (const file of ['chromium', 'firefox'].map((b) => `dist/Swath/extension/${b}/manifest.json`))
-  if (JSON.parse(read(file)).version !== version) throw Error(`${file} has another version than Cargo.toml.`);
+  if (!fits(read(file))) throw Error(`${file} has a newer version than Cargo.toml.`);
 const says = execFileSync(join(root, 'dist/Swath/swath.exe'), ['--version'], { encoding: 'utf8' }).trim();
 if (says !== version) throw Error(`dist/Swath/swath.exe is version ${says}. Run tools/dist.sh first.`);
 const name = process.env.USERNAME;
@@ -62,7 +64,7 @@ if (forMac) {
   const inside = (path) => execFileSync('C:/Windows/System32/tar.exe', ['-xOf', join(root, 'dist', mac), `Swath.app/Contents/${path}`], { encoding: 'utf8' });
   if (!inside('Info.plist').includes(`<string>${version}</string>`)) throw Error(`dist/${mac} holds another version.`);
   for (const b of ['chromium', 'firefox'])
-    if (JSON.parse(inside(`Resources/extension/${b}/manifest.json`)).version !== version) throw Error(`The extension for ${b} in dist/${mac} has another version.`);
+    if (!fits(inside(`Resources/extension/${b}/manifest.json`))) throw Error(`The extension for ${b} in dist/${mac} has a newer version.`);
   if (!process.env.SWATH_RELEASE_KEY && !read('tools/mac/install.sh').includes(`key='${half(key)}'`)) throw Error('key in tools/mac/install.sh belongs to another key.');
   copyFileSync(join(root, 'dist', mac), join(out, mac));
   seal(join(out, mac));

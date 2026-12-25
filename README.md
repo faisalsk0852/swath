@@ -1,6 +1,6 @@
 # Swath
 
-A calm, fast download manager for Windows, written in Rust.
+A calm, fast download manager for Windows and Mac, written in Rust.
 
 ![The main window of Swath](design/main-light.png)
 
@@ -10,13 +10,25 @@ A calm, fast download manager for Windows, written in Rust.
 - Finds the video behind the address of a page on 1,800 sites, with the free helper [yt-dlp](https://github.com/yt-dlp/yt-dlp), which Swath gets when you first need it.
 - Goes on after a pause, a restart or a power cut.
 - Sorts files into folders by type, with a speed limit that can follow the clock.
-- Light, dark, or as Windows is set.
+- Light, dark, or as your computer is set.
 
 ## Get it
+
+### Windows
 
 1. Download `Swath-<version>.zip` from the latest release and unpack it to a folder that can stay where it is.
 2. Start `swath.exe`. Windows may warn, because the program has no paid certificate: "More info", then "Run anyway".
 3. Press "Connect your browser". In Firefox and the browsers built on it you press "Add" once; Chrome, Edge and the others need three short steps, which a small window shows. [START.md](docs/START.md) has them too.
+
+### Mac
+
+macOS 13 or later, Apple silicon or Intel. Open Terminal, paste this line and press Return:
+
+```
+curl -fsSL https://raw.githubusercontent.com/faisalsk0852/swath/main/tools/mac/install.sh | sh
+```
+
+It loads the newest version, checks it, and puts it into Applications. [START-MAC.md](docs/START-MAC.md) has the way without Terminal, and what macOS asks. Safari does not work with Swath.
 
 Swath looks for a new version once a day and asks before it installs one. Every version is signed, and Swath refuses anything else.
 
@@ -31,6 +43,8 @@ cargo test -p swath -p swath-core -p swath-media -p swath-link
 cargo test -p swath-engine -- --test-threads 6
 node --test extension/background.test.mjs service/service.test.mjs
 ```
+
+On a Mac with Rust, Apple's command line tools and Node.js: `bash tools/mac/bundle.sh`.
 
 | Folder | What is in it |
 |---|---|

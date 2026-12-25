@@ -444,9 +444,11 @@ fn retry_after(s: &str, now: SystemTime) -> Option<Duration> {
 /// Sorts a failed request or a broken body.
 pub fn fault(e: &reqwest::Error, url: &Url) -> Fault {
     let mut cause: Option<&(dyn Error + 'static)> = Some(e);
-    let (mut code, mut insecure) = (None, false);
+    let (mut code, mut insecure, mut old) = (None, false, false);
     while let Some(c) = cause {
-        insecure |= os::tls_code(c).is_some_and(os::bad_certificate);
+        let tls = os::tls_code(c);
+        insecure |= tls.is_some_and(os::bad_certificate);
+        old |= tls.is_some_and(os::wants_newer);
         code = c.downcast_ref::<io::Error>().and_then(|e| e.raw_os_error()).or(code);
         cause = c.source();
     }
@@ -455,6 +457,9 @@ pub fn fault(e: &reqwest::Error, url: &Url) -> Fault {
         _ if os::no_host(e, code) => broken(Fault::NoHost, url),
         _ if e.is_connect() && insecure => {
             Fault::Fatal(Why::Other("The certificate of this server is not valid, so Swath does not trust it.".into()))
+        }
+        _ if e.is_connect() && old => {
+            Fault::Fatal(Why::Other("This server wants a newer kind of secure connection (TLS 1.3) than Swath has on a Mac.".into()))
         }
         _ if e.is_builder() => Fault::Fatal(Why::BadLink),
         _ => broken(Fault::Dropped, url),
@@ -477,21 +482,32 @@ pub fn broken(f: Fault, url: &Url) -> Fault {
 mod tests {
     use super::*;
 
-    /// A server that ends the handshake with "internal error", as busy ones do.
-    #[test]
-    fn only_certificates_are_final() {
+    /// What comes of a server that ends the handshake with this alert.
+    fn alerted(alert: u8) -> Option<Fault> {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = link(&format!("https://{}/a.zip", server.local_addr().unwrap())).unwrap();
         std::thread::spawn(move || {
             use std::io::{Read, Write};
             let (mut c, _) = server.accept().unwrap();
             _ = c.read(&mut [0; 4096]);
-            c.write_all(&[21, 3, 3, 0, 2, 2, 80]).unwrap();
+            c.write_all(&[21, 3, 3, 0, 2, 2, alert]).unwrap();
             _ = c.read(&mut [0; 4096]);
         });
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let r = rt.block_on(Http::new().unwrap().get(&url, &Who::default(), HeaderMap::new()));
-        assert_eq!(r.err(), Some(Fault::Dropped));
+        rt.block_on(Http::new().unwrap().get(&url, &Who::default(), HeaderMap::new())).err()
+    }
+
+    /// "Protocol version" is what a server says that speaks only TLS 1.3. Windows speaks it too.
+    #[test]
+    fn a_server_that_wants_a_newer_tls_says_so() {
+        let newer = matches!(alerted(70), Some(Fault::Fatal(Why::Other(w))) if w.contains("TLS 1.3"));
+        assert_eq!(newer, cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn only_certificates_are_final() {
+        // "Internal error", as busy ones say.
+        assert_eq!(alerted(80), Some(Fault::Dropped));
         // Expired, other name, unknown issuer; then alert received, message damaged, connection reset
         #[cfg(windows)]
         let (bad, passing) = ([-2146762495, -2146893022, -2146762487, -2146893019], [-2146893018, -2146893041, 10054]);

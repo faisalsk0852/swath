@@ -35,7 +35,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use swath_core::*;
-use swath_link::{FromApp, ToApp};
+use swath_link::{FromApp, ToApp, refused};
 use tray_icon::{
     MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
@@ -48,6 +48,9 @@ const SETUP: &str = "Swath setup";
 const NEWS: &str = "Swath what's new";
 const FEEDBACK: &str = "Swath feedback";
 const SMALL: [&str; 5] = [CARDS, ADD, SETUP, NEWS, FEEDBACK];
+
+/// Why nothing is taken any more after Quit.
+const ENDS: &str = "Swath was closing.";
 
 /// What the pipe and the tray icon ask of the window thread.
 enum Event {
@@ -75,6 +78,8 @@ struct Link {
     ctx: Context,
     /// Swath is about to end. Whoever asks for its window has to start it again.
     quits: Arc<AtomicBool>,
+    /// The data folder.
+    dir: PathBuf,
 }
 
 impl Link {
@@ -85,7 +90,7 @@ impl Link {
 
     /// Runs on a pipe thread and may take as long as the server of the file does.
     fn answer(&self, m: ToApp) -> FromApp {
-        if self.quits.load(Relaxed) && !matches!(m, ToApp::Hello { .. }) {
+        if self.quits.load(Relaxed) && matches!(m, ToApp::Show) {
             return FromApp::Refused;
         }
         let s = self.engine.settings();
@@ -113,21 +118,40 @@ impl Link {
             }
             ToApp::Offer(r) => {
                 r.browser.iter().for_each(seen);
-                if leave_to_browser(&s, &r) || no_video_from(&r) {
-                    return FromApp::Refused;
+                let (video, asked) = (r.video.then(|| r.url.clone()), Instant::now());
+                match self.offer(&s, r) {
+                    Ok(id) => FromApp::Accepted { id },
+                    Err(why) => {
+                        if let Some(url) = video {
+                            // How long it took tells a server that said no from one that said nothing.
+                            _ = refused::note(&url, &format!("{why} After {:.1} s.", asked.elapsed().as_secs_f32()), &self.dir);
+                        }
+                        FromApp::Refused
+                    }
                 }
-                let by_hand = r.video || r.browser.is_none();
-                // The host gives up after 9 s; a later "Accepted" would leave the person with two copies.
-                let Ok(id) = self.engine.offer(r, Duration::from_secs(7)) else { return FromApp::Refused };
-                let size = self.engine.snapshot().downloads.iter().find(|d| d.id == id).and_then(|d| d.size);
-                // Nobody would ask about it any more when Quit was pressed meanwhile.
-                if !by_hand && size.is_some_and(|b| b < s.min_catch_bytes) || self.quits.load(Relaxed) {
-                    self.engine.send(Command::Cancel(id));
-                    return FromApp::Refused;
-                }
-                FromApp::Accepted { id }
             }
         }
+    }
+
+    /// An error says why the browser has to do it itself.
+    fn offer(&self, s: &Settings, r: Request) -> Result<Id, String> {
+        if self.quits.load(Relaxed) {
+            return Err(ENDS.into());
+        }
+        if leave_to_browser(s, &r) || no_video_from(&r) {
+            return Err("Swath leaves this site alone.".into());
+        }
+        let by_hand = r.video || r.browser.is_none();
+        // The host gives up after 9 s; a later "Accepted" would leave the person with two copies.
+        let id = self.engine.offer(r, Duration::from_secs(7)).map_err(|w| words::plain(&w))?;
+        let size = self.engine.snapshot().downloads.iter().find(|d| d.id == id).and_then(|d| d.size);
+        let tiny = !by_hand && size.is_some_and(|b| b < s.min_catch_bytes);
+        // Nobody would ask about it any more when Quit was pressed meanwhile.
+        if tiny || self.quits.load(Relaxed) {
+            self.engine.send(Command::Cancel(id));
+            return Err(if tiny { "The file is small.".into() } else { ENDS.into() });
+        }
+        Ok(id)
     }
 
     /// The browser has our answer, or it gave up waiting and downloads the file itself.
@@ -150,7 +174,7 @@ fn is_site(host: &str, site: &str) -> bool {
 fn leave_to_browser(s: &Settings, r: &Request) -> bool {
     let Some(browser) = r.browser.as_ref().filter(|_| !r.video) else { return false };
     let skipped = |url: &str| {
-        let host = small::host(url).unwrap_or_default();
+        let host = host(url).unwrap_or_default();
         s.skip_sites.iter().filter_map(|x| small::sent_host(x.trim())).any(|x| is_site(&host, &x))
     };
     s.browsers_off.contains(browser) || skipped(&r.url) || r.referrer.as_deref().is_some_and(skipped)
@@ -159,7 +183,7 @@ fn leave_to_browser(s: &Settings, r: &Request) -> bool {
 /// YouTube's terms do not allow downloads. The extension shows no button there; this is the second lock.
 fn no_video_from(r: &Request) -> bool {
     let theirs = |url: &str| {
-        let host = small::host(url).unwrap_or_default();
+        let host = host(url).unwrap_or_default();
         // A dot at the end is the same host.
         let host = host.trim_end_matches('.');
         ["youtube.com", "youtube-nocookie.com", "youtu.be", "googlevideo.com"].iter().any(|site| is_site(host, site))
@@ -290,7 +314,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let engine = Engine::start(win::data_dir(), move || wake.request_repaint_after_for(soon(), ViewportId::ROOT))?;
             let (tell, events) = mpsc::channel();
             let quits = Arc::<AtomicBool>::default();
-            _ = link.set(Link { engine: engine.clone(), events: tell.clone(), ctx: ctx.clone(), quits: quits.clone() });
+            _ = link.set(Link { engine: engine.clone(), events: tell.clone(), ctx: ctx.clone(), quits: quits.clone(), dir: win::data_dir() });
             Ok(Box::new(Shell::new(cc, engine, tell, events, server, quits, background, trial.then_some(0))?))
         }),
     )?;
@@ -1248,7 +1272,7 @@ mod tests {
         std::fs::write(dir.join("settings.json"), format!("{{\"base_dir\":\"{base}\"}}")).unwrap();
         let engine = Engine::start(dir.clone(), || {}).unwrap();
         let (tell, _events) = mpsc::channel();
-        let link = Link { engine: engine.clone(), events: tell, ctx: Context::default(), quits: Default::default() };
+        let link = Link { engine: engine.clone(), events: tell, ctx: Context::default(), quits: Default::default(), dir: dir.clone() };
         // Quit is pressed while the server still thinks.
         let (server, quits) = (std::net::TcpListener::bind("127.0.0.1:0").unwrap(), link.quits.clone());
         let url = format!("http://{}/a.zip", server.local_addr().unwrap());
@@ -1272,12 +1296,37 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_video_leaves_its_reason() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("swath-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::start(dir.clone(), || {}).unwrap();
+        let (tell, _events) = mpsc::channel();
+        let link = Link { engine: engine.clone(), events: tell, ctx: Context::default(), quits: Default::default(), dir: dir.clone() };
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/title.mp4?key=1", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in server.incoming().flatten() {
+                _ = c.read(&mut [0; 4096]);
+                _ = c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let offer = |video| link.answer(ToApp::Offer(Request { url: url.clone(), video, ..Default::default() }));
+        let noted = || std::fs::read_to_string(dir.join(refused::FILE)).unwrap_or_default();
+        assert!(matches!(offer(false), FromApp::Refused) && noted().is_empty(), "the browser has that file");
+        assert!(matches!(offer(true), FromApp::Refused));
+        assert!(noted().contains(" UTC, 127.0.0.1: The server has a problem (403). After "), "{}", noted());
+        engine.stop();
+        _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn who_quits_sends_a_new_start_on_its_way() {
         let dir = std::env::temp_dir().join(format!("swath-quits-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let engine = Engine::start(dir.clone(), || {}).unwrap();
         let (tell, events) = mpsc::channel();
-        let link = Link { engine: engine.clone(), events: tell, ctx: Context::default(), quits: Default::default() };
+        let link = Link { engine: engine.clone(), events: tell, ctx: Context::default(), quits: Default::default(), dir: dir.clone() };
         // The window thread takes the first one. Quit comes before the second.
         let window = std::thread::spawn(move || {
             let Ok(Event::Show(took)) = events.recv() else { panic!("not told") };

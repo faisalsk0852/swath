@@ -5,6 +5,7 @@ pub mod drag;
 // The same functions with the same names for each system.
 #[cfg_attr(target_os = "macos", path = "owner_mac.rs")]
 mod owner;
+pub mod refused;
 pub mod state;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

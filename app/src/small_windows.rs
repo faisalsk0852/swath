@@ -1473,17 +1473,6 @@ fn no_link<'a>(good: &[&str], bad: &[&'a str]) -> Option<&'a str> {
     bad.iter().find(meant).copied()
 }
 
-/// The host of an http or https link, in lower case, without sign-in and port.
-pub fn host(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    if !["http", "https"].contains(&scheme.to_ascii_lowercase().as_str()) || url.contains(char::is_control) {
-        return None;
-    }
-    let host = rest.split(['/', '\\', '?', '#']).next()?.rsplit('@').next()?;
-    let host = if host.starts_with('[') { host.split_inclusive(']').next()? } else { host.split(':').next()? };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
-}
-
 /// The name of a site as browsers send it: "bücher.de" is "xn--bcher-kva.de". None: this is no site. One name
 /// alone is an ending, which would stand for every site with it, or a word that matches nothing.
 // shortcut: "co.uk" passes, a list of public endings when somebody types one.

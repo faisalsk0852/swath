@@ -48,6 +48,13 @@ fn starts_the_app_and_answers_like_a_browser_expects() {
     let begun = Instant::now();
     assert_eq!(send(&host, &pipe, &offer("https://example.com/take.zip")), r#""Refused""#);
     assert!(begun.elapsed() < Duration::from_secs(3));
+    // The button on a video cannot say why, and unlike a file nobody else fetches the video. So the reason is noted.
+    let video = offer("https://example.com/A-title.mp4").replace("}}", r#","video":true}}"#);
+    assert_eq!(send(&host, &pipe, &video), r#""Refused""#);
+    let noted = dir.join("data").join(swath_link::refused::FILE);
+    let text = fs::read_to_string(&noted).unwrap();
+    assert!(text.lines().count() == 1 && text.contains(" UTC, example.com: No answer from Swath: "), "{text}");
+    fs::remove_file(noted).unwrap();
 
     let fake = Path::new(HOST).with_file_name("examples").join(format!("fake-app{EXE_SUFFIX}"));
     fs::copy(fake, dir.join(format!("swath{EXE_SUFFIX}"))).unwrap();

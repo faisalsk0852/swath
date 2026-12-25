@@ -507,9 +507,12 @@ impl MainWindow {
         self.view.find = true;
     }
 
-    /// The download whose row has the keyboard, for the menu at the top of the screen.
+    /// The download whose row has the keyboard or whose menu is open, for the menu at the top of the screen.
     #[cfg(any(target_os = "macos", test))]
     pub fn selected<'a>(&self, ctx: &Context, s: &'a Snapshot) -> Option<&'a Download> {
+        if let Some(m) = self.view.menu.filter(|_| self.settings.is_none()) {
+            return s.downloads.iter().find(|d| d.id == m.id);
+        }
         let id = self.view.selected.filter(|_| self.settings.is_none() && !self.is_busy(ctx))?;
         let has = self.view.inside == Some(id) || ctx.memory(|m| m.focused()) == Some(row_id(id));
         s.downloads.iter().find(|d| has && d.id == id)
@@ -519,6 +522,9 @@ impl MainWindow {
     pub fn act(&mut self, ctx: &Context, s: &Shared, act: Act) {
         if let Some(d) = self.selected(ctx, &s.snapshot) {
             self.view.act(ctx, s, d, act);
+            if self.view.menu.take().is_some() {
+                (self.view.selected, self.view.grab) = (Some(d.id), self.view.ask.is_none());
+            }
         }
     }
 
@@ -852,6 +858,21 @@ fn busy_with_keys(ctx: &Context) -> bool {
     ctx.text_edit_focused() || Popup::is_any_open(ctx)
 }
 
+/// What the keys just pressed ask for, of a row or of its open menu.
+fn wish(ui: &Ui) -> Option<Act> {
+    let key = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
+    let (delete, with) = kit::either((Key::Delete, Modifiers::SHIFT), (Key::Backspace, Modifiers::ALT | Modifiers::COMMAND));
+    if key(kit::command(), Key::Enter) {
+        Some(Act::Show)
+    } else if key(with, delete) {
+        Some(Act::Trash)
+    } else if key(Modifiers::NONE, delete) {
+        Some(Act::Remove)
+    } else {
+        ui.input(|i| i.events.contains(&Event::Copy)).then_some(Act::Copy)
+    }
+}
+
 fn row_id(id: Id) -> egui::Id {
     egui::Id::unique(("download", id))
 }
@@ -1015,22 +1036,15 @@ impl View {
             }
         }
         let Some(d) = at.map(|i| rows[i]) else { return moved };
-        let (delete, with) = kit::either((Key::Delete, Modifiers::SHIFT), (Key::Backspace, Modifiers::ALT | Modifiers::COMMAND));
-        if key(kit::command(), Key::Enter) {
-            self.act(ui.ctx(), s, d, Act::Show);
+        if let Some(act) = wish(ui) {
+            self.act(ui.ctx(), s, d, act);
         } else if key(NONE, Key::Enter) {
             if d.state == State::Finished { self.open_file(ui, d) } else { self.toggle_details(d.id) }
         } else if key(NONE, Key::Space) {
             self.act(ui.ctx(), s, d, Act::Pause);
-        } else if key(with, delete) {
-            self.act(ui.ctx(), s, d, Act::Trash);
-        } else if key(NONE, delete) {
-            self.act(ui.ctx(), s, d, Act::Remove);
         } else if key(NONE, Key::Menu) || key(Modifiers::SHIFT, Key::F10) {
             let row = ui.ctx().read_response(row_id(d.id)).map_or(Rect::ZERO, |r| r.rect);
             self.open_menu(ui, d, Rect::from_min_size(row.min + vec2(60.0, 52.0), Vec2::ZERO));
-        } else if ui.input(|i| i.events.contains(&Event::Copy)) {
-            self.act(ui.ctx(), s, d, Act::Copy);
         }
         moved
     }
@@ -1491,6 +1505,17 @@ impl View {
     /// Returns the first line.
     fn menu_lines(&mut self, ui: &mut Ui, s: &mut Shared, d: &Download) -> Response {
         let c = kit::colors(ui.ctx());
+        // The lines name their keys, so people press them right here. Opened by the mouse no line has the keyboard,
+        // and then Enter and Space mean what the first line says.
+        let free = ui.memory(|m| m.focused().is_none());
+        let first_line = |k| free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if let Some(act) = wish(ui).or_else(|| (d.state != State::Finished && first_line(Key::Space)).then_some(Act::Pause)) {
+            ui.close();
+            self.act(ui.ctx(), s, d, act);
+        } else if d.state == State::Finished && first_line(Key::Enter) {
+            ui.close();
+            self.open_file(ui, d);
+        }
         let mut first = None;
         let mut line = |ui: &mut Ui, glyph, label, hint| {
             let r = kit::menu_row(ui, glyph, label, hint, c.text);
@@ -1916,6 +1941,8 @@ mod tests {
         look: Vec<String>,
         /// What a screen reader gets, in its order: role, name, words, place.
         said: Vec<String>,
+        /// The text for the clipboard.
+        copied: Option<String>,
         wait: Duration,
     }
 
@@ -1962,7 +1989,8 @@ mod tests {
                 next.extend(n.children().iter().rev());
             }
             let look = out.shapes.iter().map(|s| format!("{:?} {:?}", s.clip_rect, s.shape.visual_bounding_rect())).collect();
-            Frame { look, said, wait: out.viewport_output[&egui::ViewportId::ROOT].repaint_delay }
+            let copied = out.platform_output.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None });
+            Frame { look, said, copied, wait: out.viewport_output[&egui::ViewportId::ROOT].repaint_delay }
         }
 
         fn rest(&mut self) -> Frame {
@@ -2927,6 +2955,38 @@ mod tests {
         b.key(Key::Enter, Modifiers::NONE);
         b.sync();
         assert!(at(&mut b).starts_with("photo-3.zip") && b.list.len() == 2, "the next row");
+    }
+
+    /// The menu names the keys, so they have to work while it is open.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_keys_in_the_row_menu_work() {
+        let list: Vec<_> = (1..4).map(|id| file(id, &format!("photo-{id}.zip"), State::Finished, Some(1_700_000_000 - id))).collect();
+        let mut b = Bench::new("menu-keys", list.clone(), true);
+        b.s.engine.put(list);
+        b.menu("photo-2.zip");
+        assert!(b.main.view.menu.is_some());
+        assert_eq!(b.main.selected(&b.ctx, &b.s.snapshot).map(|d| d.id), Some(2), "the menu at the top is about it too");
+        let copied = b.draw(vec![Event::Copy]);
+        assert_eq!(copied.copied.as_deref(), Some(&*b.list[1].url));
+        b.rest();
+        assert!(b.main.view.menu.is_none(), "done, so it closes");
+        // To the recycle bin: with a question, and that one gets the keyboard.
+        b.menu("photo-2.zip");
+        b.key(delete(), if kit::is_mac() { Modifiers::ALT | Modifiers::COMMAND } else { Modifiers::SHIFT });
+        b.rest();
+        assert_eq!((b.main.view.ask, b.main.view.menu.is_none()), (Some((2, Ask::Recycle)), true));
+        b.key(Key::Escape, Modifiers::NONE);
+        // Off the list, from the menu at the top of a Mac's screen this time.
+        b.menu("photo-2.zip");
+        b.main.act(&b.ctx, &b.s, Act::Remove);
+        b.sync();
+        b.rest();
+        assert!(b.main.view.menu.is_none() && b.list.iter().map(|d| d.id).eq([1, 3]));
+        b.menu("photo-3.zip");
+        b.key(delete(), Modifiers::NONE);
+        b.sync();
+        assert!(b.list.iter().map(|d| d.id).eq([1]));
     }
 
     #[cfg(feature = "demo")]

@@ -1,0 +1,34 @@
+name: Something does not work
+description: Tell what went wrong in Swath.
+labels: [problem]
+body:
+  - type: markdown
+    attributes:
+      value: "**What you write here is public.** Please leave out private links, passwords and names of files that nobody should see."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      placeholder: I clicked a download in Chrome, and the pop-up did not open.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      placeholder: |
+        1. Open ...
+        2. Click ...
+  - type: input
+    id: swath
+    attributes:
+      label: Swath version
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser
+      options: [Chrome, Edge, Firefox, Another one, None]

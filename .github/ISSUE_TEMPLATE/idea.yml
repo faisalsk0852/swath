@@ -1,0 +1,21 @@
+name: An idea for Swath
+description: Say what you miss.
+labels: [idea]
+body:
+  - type: markdown
+    attributes:
+      value: "**What you write here is public.** Is your idea in the [list of ideas](../issues?q=is%3Aissue+label%3Aidea) already? Then give it a thumbs up there."
+  - type: textarea
+    id: what
+    attributes:
+      label: What should Swath do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would you use it for?
+  - type: input
+    id: swath
+    attributes:
+      label: Swath version

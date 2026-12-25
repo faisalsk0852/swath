@@ -1,0 +1,40 @@
+[package]
+name = "swath-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+swath-core.workspace = true
+swath-media.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls-no-alpn", "system-proxy"] }
+httpdate = "1"
+percent-encoding = "2"
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Shell",
+] }
+
+[dev-dependencies]
+swath-media = { workspace = true, features = ["clips"] }
+sha2 = "0.10"
+# Itself, with what only tests may switch on.
+swath-engine = { path = ".", features = ["hooks"] }
+# A server that speaks TLS and certificates for it, without a C compiler and without Windows' certificate store.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-graviola = "0.4"
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+rcgen = { version = "0.14", default-features = false }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+
+[features]
+# Stands in for a full disk, a missing network, the Recycle Bin and a certificate. Never in the app.
+hooks = []

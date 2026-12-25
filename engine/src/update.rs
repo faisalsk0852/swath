@@ -1,0 +1,105 @@
+//! A newer version of the program itself: what the server says about it, and its files. Whether a file may
+//! be installed is decided in the app, which checks the signature. Rules: docs/UPDATES.md.
+use crate::{
+    Engine,
+    connection::SILENCE,
+    http::{self, Fault, Who},
+};
+use reqwest::header::HeaderMap;
+use serde_json::Value;
+use swath_core::{Release, Why};
+use tokio::time::timeout;
+
+/// More than any description of a version.
+const NEWS: usize = 1 << 20;
+
+impl Engine {
+    /// The newest version that the server has, from GitHub's address for it. Blocks, so not for the window's thread.
+    pub fn newest(&self, api: &str) -> Result<Release, Why> {
+        let body = self.get(api, NEWS, |_| true)?;
+        release(&body).ok_or_else(|| Why::Other("The answer of the server makes no sense.".into()))
+    }
+
+    /// A small file as it is, at most `most` bytes. `step` hears how much is there, and false from it ends this.
+    pub fn get(&self, url: &str, most: usize, mut step: impl FnMut(u64) -> bool) -> Result<Vec<u8>, Why> {
+        let load = async {
+            let (mut r, _) = self.0.core.http.get(&http::link(url)?, &Who::default(), HeaderMap::new()).await?;
+            let mut all = vec![];
+            loop {
+                let part = timeout(SILENCE, r.chunk()).await.map_err(|_| Fault::Dropped)?;
+                let Some(part) = part.map_err(|e| http::fault(&e, r.url()))? else { break };
+                all.extend_from_slice(&part);
+                if all.len() > most {
+                    return Err(Fault::Fatal(Why::Other("The file is larger than it should be.".into())));
+                }
+                if !step(all.len() as u64) {
+                    return Err(Fault::Stopped);
+                }
+            }
+            // An answer that ends early is no error to HTTP when the server never said how long it is.
+            Ok(all)
+        };
+        self.0.runtime.block_on(load).map_err(|f: Fault| f.why())
+    }
+}
+
+/// From GitHub's answer. None when the two files of a version are not there.
+fn release(body: &[u8]) -> Option<Release> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let version = v["tag_name"].as_str()?.trim_start_matches('v').to_owned();
+    Release::parts(&version)?;
+    let file = |name: String| v["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(&name));
+    let zip = file(format!("Swath-{version}.zip"))?;
+    let link = |a: &Value| a["browser_download_url"].as_str().map(str::to_owned);
+    Some(Release {
+        size: zip["size"].as_u64()?,
+        zip: link(zip)?,
+        signature: link(file(format!("Swath-{version}.zip.sig"))?)?,
+        notes: notes(v["body"].as_str().unwrap_or_default()),
+        version,
+    })
+}
+
+/// The list in a description, without signs of formatting. Everything else in it is left out.
+fn notes(text: &str) -> Vec<String> {
+    let line = |l: &str| {
+        let l = l.trim().strip_prefix(['-', '*']).filter(|l| l.starts_with(' '))?;
+        // [words](address) becomes words.
+        let (mut out, mut rest) = (String::new(), l.trim());
+        while let Some((before, after)) = rest.split_once('[') {
+            let link = after.split_once("](").and_then(|(words, r)| Some((words, r.split_once(')')?.1)));
+            out += before;
+            (out, rest) = match link {
+                Some((words, r)) => (out + words, r),
+                None => (out + "[", after),
+            };
+        }
+        out += rest;
+        out.retain(|c| !matches!(c, '*' | '`') && !c.is_control());
+        Some(out.chars().take(160).collect::<String>()).filter(|l| !l.is_empty())
+    };
+    text.lines().filter_map(line).take(12).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_githubs_answer() {
+        let answer = |tag: &str, name: &str| {
+            format!(
+                r#"{{"tag_name":"{tag}","body":"Hello\r\n- **Faster** `x`\r\n* See [the page](https://a.org/b) now\n-- no\n- [ open","assets":[
+                {{"name":"{name}","size":12,"browser_download_url":"https://a.org/z"}},
+                {{"name":"{name}.sig","size":1,"browser_download_url":"https://a.org/s"}}]}}"#
+            )
+        };
+        let r = release(answer("v0.2.0", "Swath-0.2.0.zip").as_bytes()).unwrap();
+        assert_eq!((r.version.as_str(), r.size, r.zip.as_str(), r.signature.as_str()), ("0.2.0", 12, "https://a.org/z", "https://a.org/s"));
+        assert_eq!(r.notes, ["Faster x", "See the page now", "[ open"]);
+        for (tag, name) in [("0.2", "Swath-0.2.zip"), ("v0.2.0", "Swath-0.3.0.zip"), ("../x", "Swath-../x.zip")] {
+            assert!(release(answer(tag, name).as_bytes()).is_none(), "{tag}");
+        }
+        assert!(release(b"<html>").is_none());
+    }
+}

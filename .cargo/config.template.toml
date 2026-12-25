@@ -1,0 +1,19 @@
+# tools/setup.sh makes config.toml from this, with the folders of this PC.
+[build]
+target-dir = "target"
+jobs = 8
+
+# There is no Visual Studio or MinGW here, only what rustup installs.
+# - dlltool: our stand-in, tools/dlltool.rs.
+# - rust-lld: GNU ld loses imports when several crates import from the same DLL, and the program crashes.
+# - remap: the program would tell the folders of this PC otherwise, with the name of its user.
+[target.x86_64-pc-windows-gnu]
+rustflags = [
+    "-Cdlltool=@ROOT@/tools/dlltool.exe",
+    "-Clinker=rust-lld",
+    "-Clinker-flavor=ld.lld",
+    "-Clink-self-contained=yes",
+    "-Ctarget-feature=+crt-static",
+    '--remap-path-prefix=@ROOTW@=swath',
+    '--remap-path-prefix=@CARGOW@=cargo',
+]

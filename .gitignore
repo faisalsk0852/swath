@@ -1,0 +1,10 @@
+target/
+tools/dlltool.exe
+dist/
+release/
+# Written by tools/setup.sh, for one PC.
+.cargo/config.toml
+# A personal report.
+docs/MORNING.md
+# Made by extension/build.mjs for Mozilla.
+extension/sign/

@@ -151,6 +151,9 @@ pub fn plain(w: &Why) -> String {
         Why::ServerBusy => "Server asked us to wait.".into(),
         Why::LinkExpired => "Link expired.".into(),
         Why::Protected => "This video is copy-protected, so it can't be downloaded.".into(),
+        Why::WebPage => "This link opens a web page, not a file.".into(),
+        Why::NoVideo => "There is no video on this page.".into(),
+        Why::YouTube => "Swath doesn't download videos from YouTube. Its terms don't allow it.".into(),
         Why::NotFound => "The file is no longer on the server.".into(),
         Why::ServerError(c) => format!("The server has a problem ({c})."),
         Why::FileChanged => "The file on the server has changed. Start again to get the new one.".into(),
@@ -158,6 +161,31 @@ pub fn plain(w: &Why) -> String {
         Why::CannotWrite(p) => format!("Can't save here: {p}"),
         Why::Other(t) => t.clone(),
     }
+}
+
+/// How it goes with a page that may have a video: what it is, and a smaller line about it.
+pub fn look(l: &Search) -> (String, String) {
+    const AGAIN: &str = "Try again when the connection is back.";
+    let (title, line) = match l {
+        Search::NeedsHelper(None) => ("This page needs a helper", format!("yt-dlp finds the video. Free, {}, from GitHub.", size(HELPER_SIZE))),
+        Search::NeedsHelper(Some(Why::Offline)) => ("yt-dlp did not arrive", format!("You're offline. {AGAIN}")),
+        Search::NeedsHelper(Some(w)) => ("yt-dlp did not arrive", plain(w)),
+        Search::Getting(done, all) => ("Getting yt-dlp", format!("{:.0} of {}", *done as f64 / 1e6, size(*all))),
+        Search::Looking | Search::Found(_) => ("Looking for the video", "This takes a few seconds.".into()),
+        Search::Nothing(Why::NoVideo) => ("No video on this page", "Open the video itself and copy that address.".into()),
+        Search::Nothing(Why::YouTube) => ("Not from YouTube", "YouTube does not allow downloads.".into()),
+        Search::Nothing(Why::Protected) => ("This video is copy-protected", "It can't be downloaded.".into()),
+        Search::Nothing(Why::Offline) => ("You're offline", AGAIN.into()),
+        Search::Nothing(w) => {
+            let text = plain(w);
+            // The engine gives its reasons as two sentences.
+            return match text.split_once(". ") {
+                Some((title, line)) => (title.into(), line.into()),
+                None => ("This video can't be downloaded".into(), text),
+            };
+        }
+    };
+    (title.into(), line)
 }
 
 /// Why a finished file is still where it was.

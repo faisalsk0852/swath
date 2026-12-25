@@ -487,14 +487,18 @@ pub fn can_be_list(p: &Probe) -> bool {
     list || (!media && p.size.is_none_or(|s| s <= MAX_LIST as u64))
 }
 
+/// Is this the ending of a video or of music?
+pub fn is_media(ending: &str) -> bool {
+    " mp4 m4v mov webm mkv avi wmv ts flv ogv mp3 m4a aac ogg opus wav flac ".contains(&format!(" {ending} "))
+}
+
 /// A name for a video that is one ordinary file: the title of the page and a fitting ending.
 pub fn file_name(title: Option<&str>, p: &Probe) -> String {
-    const KNOWN: &str = " mp4 m4v mov webm mkv avi wmv ts flv ogv mp3 m4a aac ogg opus wav flac ";
     let ending = |name: &str| {
         let e = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-        KNOWN.contains(&format!(" {e} ")).then_some(e)
+        is_media(&e).then_some(e)
     };
-    let by_kind = || http::ending(&p.facts.kind).filter(|e| KNOWN.contains(&format!(" {e} "))).unwrap_or("mp4");
+    let by_kind = || http::ending(&p.facts.kind).filter(|e| is_media(e)).unwrap_or("mp4");
     let end = ending(&p.name).unwrap_or_else(|| by_kind().into());
     match title.map(plain).filter(|t| !t.is_empty()) {
         Some(t) if ending(&t).as_ref() == Some(&end) => names::clean(&t),

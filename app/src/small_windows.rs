@@ -1436,20 +1436,58 @@ pub struct AddLink {
     dir: Option<PathBuf>,
     /// A button was pressed; it takes effect when every link has its answer.
     go: Option<Go>,
+    /// From the button on a video or the browser's menu: only that page, and nothing to type.
+    pub alone: bool,
+    /// Since when the button says "Get it".
+    asks: Option<f64>,
 }
 
 type Answered = (String, Result<Id, Why>);
 
 struct Found {
     url: String,
-    /// None: the server has not answered yet.
+    /// None: the server has not answered yet, or yt-dlp still looks for the video on this page.
     result: Option<Result<Id, Why>>,
+    /// The link opens a web page. See `Engine::look`.
+    look: Option<Id>,
+}
+
+impl Found {
+    /// How far it is with a web page. None: the link is something else.
+    fn page(&self, engine: &Engine) -> Option<Search> {
+        match &self.result {
+            // Known without looking.
+            Some(Err(Why::YouTube)) => Some(Search::Nothing(Why::YouTube)),
+            _ => self.look.and_then(|id| engine.looking(id)),
+        }
+    }
+
+    /// Nobody wants an answer any more.
+    fn drop(&self, engine: &Engine) {
+        self.look.into_iter().for_each(|id| engine.forget(id));
+        if let Some(Ok(id)) = self.result {
+            engine.send(Command::Cancel(id));
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Go {
     Download,
     Later,
+}
+
+/// What people can do with the links now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Next {
+    /// Download them. False: not yet, or not these.
+    Files(bool),
+    GetHelper,
+    /// Wait for the program, or for the video of a page.
+    Getting,
+    Looking,
+    /// Read why there is none.
+    Nothing,
 }
 
 /// The links in a text, separated by spaces or lines, and the pieces that are none.
@@ -1505,6 +1543,19 @@ impl AddLink {
         Self { links, open: true, from_clipboard: true, focus: true, by_itself: true, ..Self::default() }
     }
 
+    /// For a page that a browser has handed over. `look` is on its way.
+    pub fn page(url: String, look: Id) -> Self {
+        let found = vec![Found { url: url.clone(), result: None, look: Some(look) }];
+        Self { links: url, found, open: true, by_itself: true, alone: true, ..Self::default() }
+    }
+
+    /// The same next to links that are here already.
+    pub fn add_page(&mut self, url: String, look: Id) {
+        self.paste(&url);
+        self.alone = false;
+        self.found.push(Found { url, result: None, look: Some(look) });
+    }
+
     pub fn is_deaf(&mut self, now: f64, hidden: bool) -> bool {
         self.guard.is_deaf(now, hidden) && self.by_itself
     }
@@ -1537,19 +1588,47 @@ impl AddLink {
         if self.check_at.is_some_and(|t| t <= Instant::now()) {
             self.check(s, ctx);
         }
+        for f in self.found.iter_mut().filter(|f| f.result.is_none()) {
+            match f.look.and_then(|id| s.engine.looking(id)) {
+                Some(Search::Found(id)) => f.result = Some(Ok(id)),
+                Some(Search::Nothing(why)) => f.result = Some(Err(why)),
+                _ => {}
+            }
+        }
+    }
+
+    /// What the window is about when no link can be downloaded before something has happened with its page.
+    fn page_state(&self, engine: &Engine) -> Option<Search> {
+        if let [f] = &self.found[..] {
+            return f.page(engine);
+        }
+        let mut all = self.found.iter().filter(|f| !matches!(f.result, Some(Err(_)))).map(|f| f.page(engine)).peekable();
+        let first = all.peek()?.clone();
+        let helper = |l: Option<Search>| matches!(l, Some(Search::NeedsHelper(_) | Search::Getting(..)));
+        first.filter(|_| all.all(helper))
     }
 
     pub fn press(&mut self, go: Go, s: &Shared, ctx: &Context) {
         self.go = Some(go);
         // Pressing again asks the ones that failed once more.
-        self.found.retain(|f| !matches!(f.result, Some(Err(_))));
+        self.found.extract_if(.., |f| matches!(f.result, Some(Err(_)))).for_each(|f| f.drop(&s.engine));
         self.check(s, ctx);
     }
 
     /// In every frame, at the end: hands the files over as soon as every link has its answer.
     /// True when nothing is left to do here.
     pub fn finish(&mut self, s: &mut Shared, ctx: &Context) -> bool {
-        let Some(go) = self.go.filter(|_| self.found.iter().all(|f| f.result.is_some())) else { return false };
+        if let [Found { look: Some(look), result: Some(Ok(id)), .. }] = self.found[..] {
+            // Which quality is a question of its own, and has its own window.
+            s.engine.forget(look);
+            s.found = Some(id);
+            *self = Self { open: true, ..Self::default() };
+            ctx.request_repaint_of(ViewportId::ROOT);
+            return true;
+        }
+        // Whoever wants the files must not wait for a page that wants something first.
+        let is_known = |f: &Found| f.result.is_some() || matches!(f.page(&s.engine), Some(Search::NeedsHelper(_)));
+        let Some(go) = self.go.filter(|_| self.found.iter().all(is_known)) else { return false };
         let done = self.hand_over(go, s);
         ctx.request_repaint();
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -1561,15 +1640,9 @@ impl AddLink {
         self.check_at = None;
         self.from_clipboard = false;
         let now: Vec<String> = links(&self.links).0.into_iter().map(Into::into).collect();
-        self.found.retain(|f| {
-            let stays = now.contains(&f.url);
-            if let (false, Some(Ok(id))) = (stays, &f.result) {
-                s.send(Command::Cancel(*id));
-            }
-            stays
-        });
+        self.found.extract_if(.., |f| !now.contains(&f.url)).for_each(|f| f.drop(&s.engine));
         let new: Vec<String> = now.into_iter().filter(|u| self.found.iter().all(|f| f.url != *u)).collect();
-        self.found.extend(new.iter().map(|u| Found { url: u.clone(), result: None }));
+        self.found.extend(new.iter().map(|u| Found { url: u.clone(), result: None, look: None }));
         let tell = &self.answers.get_or_insert_with(mpsc::channel).0;
         let workers = new.len().min(4);
         let new = Arc::new(Mutex::new(new.into_iter()));
@@ -1595,11 +1668,29 @@ impl AddLink {
     fn listen(&mut self, engine: &Engine) {
         for (url, r) in self.answers.iter().flat_map(|a| a.1.try_iter()) {
             match self.found.iter_mut().find(|f| f.url == url) {
+                // Not a file, but perhaps a page with a video.
+                Some(f) if f.result.is_none() && r == Err(Why::WebPage) => f.look = Some(engine.look(&url)),
                 Some(f) if f.result.is_none() => f.result = Some(r),
                 // Taken out of the text while we asked.
                 _ => _ = r.map(|id| engine.send(Command::Cancel(id))),
             }
         }
+    }
+
+    /// May the main button be pressed? "Get it" comes to where Download was, and a click or an Enter that was meant
+    /// for that must not load a program.
+    pub fn is_ready(&mut self, next: Next, now: f64) -> bool {
+        self.asks = (next == Next::GetHelper).then(|| self.asks.unwrap_or(now));
+        next == Next::Files(true) || self.asks.is_some_and(|t| now - t >= DEAF)
+    }
+
+    /// The main button was pressed.
+    pub fn main(&self, next: Next, s: &Shared) -> Option<Go> {
+        if next == Next::GetHelper {
+            s.engine.get_helper();
+            return None;
+        }
+        Some(Go::Download)
     }
 
     /// Hands the files over. True when nothing is left to do here.
@@ -1610,6 +1701,7 @@ impl AddLink {
         }
         self.found.retain(|f| {
             let Some(Ok(id)) = f.result else { return true };
+            f.look.into_iter().for_each(|look| s.engine.forget(look));
             if let Some(d) = s.engine.snapshot().downloads.iter().find(|d| d.id == id) {
                 let dir = self.dir.clone().unwrap_or_else(|| d.dir.clone());
                 s.send(match go {
@@ -1627,11 +1719,7 @@ impl AddLink {
     /// Forgets everything that was not handed over.
     pub fn close(mut self, s: &Shared) {
         self.listen(&s.engine);
-        for f in &self.found {
-            if let Some(Ok(id)) = f.result {
-                s.send(Command::Cancel(id));
-            }
-        }
+        self.found.iter().for_each(|f| f.drop(&s.engine));
     }
 }
 
@@ -1658,18 +1746,37 @@ fn add_link_in(ui: &mut Ui, a: &mut AddLink, s: &mut Shared) -> bool {
     let mut open = !esc && !ui.input(|i| i.viewport().close_requested());
     let mut go = None;
     let mut g = std::mem::take(&mut a.guard);
-    let closed = g.window(ui, "Add a link", &[], "Close", |ui| {
+    let from = if a.alone { format!("from {}", host(&a.links).unwrap_or_default()) } else { "Add a link".into() };
+    let closed = g.window(ui, &from, &[], "Close", |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
-        links_field(ui, a, "https://", 12.0, 14.0, 8.0);
-        let ready = links_below(ui, a, "Paste several links to add them all at once.", s);
-        let [no, later, yes] = buttons(ui, "Cancel", ["Later", "Download"], [ready; 2], Kind::Main);
+        if !a.alone {
+            links_field(ui, a, "https://", 12.0, 14.0, 8.0);
+        }
+        let tip = if a.alone { "" } else { "Paste several links to add them all at once." };
+        let next = links_below(ui, a, tip, s);
+        let label = main_button(next);
+        let (no, later, yes) = match next {
+            Next::Files(ready) => {
+                let [no, later, yes] = buttons(ui, "Cancel", ["Later", label], [ready; 2], Kind::Main);
+                (no, Some(later), Some(yes))
+            }
+            _ if next == Next::Getting || a.alone && next == Next::Looking => {
+                let [no] = buttons(ui, "Cancel", [], [], Kind::Main);
+                (no, None, None)
+            }
+            _ => {
+                let [no, yes] = buttons(ui, "Cancel", [label], [next == Next::GetHelper], Kind::Main);
+                (no, None, Some(yes))
+            }
+        };
         if std::mem::take(&mut a.focus) {
-            yes.request_focus();
+            yes.iter().for_each(|yes| yes.request_focus());
         }
         open &= !no.clicked();
+        let ready = a.is_ready(next, ui.input(|i| i.time));
         go = match () {
-            _ if ready && (yes.clicked() || enter) => Some(Go::Download),
-            _ if later.clicked() => Some(Go::Later),
+            _ if ready && (enter || yes.is_some_and(|yes| yes.clicked())) => a.main(next, s),
+            _ if later.is_some_and(|later| later.clicked()) => Some(Go::Later),
             _ => None,
         };
     });
@@ -1681,9 +1788,13 @@ fn add_link_in(ui: &mut Ui, a: &mut AddLink, s: &mut Shared) -> bool {
     open && closed.is_none()
 }
 
-/// Below the field: the link that is none, or `tip`; then the files and where they go.
-/// True when they can be downloaded.
-pub fn links_below(ui: &mut Ui, a: &mut AddLink, tip: &str, s: &mut Shared) -> bool {
+/// What the main button of a box with links says.
+pub fn main_button(next: Next) -> &'static str {
+    if next == Next::GetHelper { "Get it" } else { "Download" }
+}
+
+/// Below the field: the link that is none, or `tip`; then the files and where they go, or how it goes with a page.
+pub fn links_below(ui: &mut Ui, a: &mut AddLink, tip: &str, s: &mut Shared) -> Next {
     let c = kit::colors(ui.ctx());
     let links_now = a.links.clone();
     let (good, bad) = links(&links_now);
@@ -1693,10 +1804,30 @@ pub fn links_below(ui: &mut Ui, a: &mut AddLink, tip: &str, s: &mut Shared) -> b
     } else if !tip.is_empty() {
         kit::text(ui, tip, Font::Caption, c.text_2);
     }
-    if !good.is_empty() {
-        files(ui, a, &good, s);
+    let look = a.page_state(&s.engine).filter(|_| !good.is_empty() && wrong.is_none());
+    match look {
+        Some(l) => {
+            let (title, line) = words::look(&l);
+            file(ui, &title, &line, icon::VIDEO);
+            match l {
+                Search::Getting(done, all) => {
+                    let part = if all > 0 { done as f32 / all as f32 } else { 0.0 };
+                    let bar = kit::parts_bar(ui, ui.available_width(), 8.0, &[(1.0, part)], c.moss);
+                    bar.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, "yt-dlp"));
+                    Next::Getting
+                }
+                Search::NeedsHelper(_) => Next::GetHelper,
+                Search::Nothing(_) => Next::Nothing,
+                _ => Next::Looking,
+            }
+        }
+        None => {
+            if !good.is_empty() {
+                files(ui, a, &good, s);
+            }
+            Next::Files(!good.is_empty() && wrong.is_none() && a.go.is_none())
+        }
     }
-    !good.is_empty() && wrong.is_none() && a.go.is_none()
 }
 
 /// The file, or all of them together, and where they go.
@@ -1734,7 +1865,7 @@ fn files(ui: &mut Ui, a: &mut AddLink, good: &[&str], s: &mut Shared) {
         return;
     }
     let (here, sum) = a.found.iter().filter_map(new).fold((0, 0), |(n, sum), d| (n + 1, sum + d.size.unwrap_or(0)));
-    let asking = a.found.iter().filter(|f| f.result.is_none()).count();
+    let asking = a.found.iter().filter(|f| f.result.is_none() && !matches!(f.page(&s.engine), Some(Search::NeedsHelper(_)))).count();
     let about = match () {
         _ if a.from_clipboard => "From the clipboard".into(),
         _ if asking > 0 => format!("Asking the servers, {} of {} done", good.len() - asking, good.len()),
@@ -1742,9 +1873,19 @@ fn files(ui: &mut Ui, a: &mut AddLink, good: &[&str], s: &mut Shared) {
     };
     let count = if asking + here == 0 { good.len() } else { asking + here };
     file(ui, &format!("{count} file{}", if count == 1 { "" } else { "s" }), &about, icon::ALL);
-    let failed: Vec<_> = a.found.iter().filter_map(|f| f.result.as_ref()?.as_ref().err().map(|w| (f, w))).collect();
+    // By itself it has room for its question.
+    const LATER: &str = "This page needs a helper. It comes next.";
+    let failed: Vec<_> = a
+        .found
+        .iter()
+        .filter_map(|f| match (&f.result, f.page(&s.engine)) {
+            (Some(Err(w)), _) => Some((f, refused(w))),
+            (_, Some(Search::NeedsHelper(_))) => Some((f, LATER.into())),
+            _ => None,
+        })
+        .collect();
     for (f, w) in failed.iter().take(4) {
-        kit::text_cut(ui, &format!("{}: {}", name_in(&f.url), refused(w)), Font::Caption, c.failed, ui.available_width());
+        kit::text_cut(ui, &format!("{}: {w}", name_in(&f.url)), Font::Caption, c.failed, ui.available_width());
     }
     if failed.len() > 4 {
         kit::text(ui, &format!("and {} more", failed.len() - 4), Font::Caption, c.failed);
@@ -2048,7 +2189,7 @@ mod tests {
             let (snapshot, settings) = (engine.snapshot(), engine.settings());
             let ctx = Context::default();
             kit::install(&ctx);
-            let s = Shared { engine, snapshot, settings, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, refused: Default::default(), updates: Default::default(), feedback: Default::default() };
+            let s = Shared { engine, snapshot, settings, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, found: None, refused: Default::default(), updates: Default::default(), feedback: Default::default() };
             Self { ctx, s, cards: Cards::default(), time: None, places: Default::default(), dir }
         }
 
@@ -3020,6 +3161,88 @@ mod tests {
         }
         let files = std::fs::read_dir(b.dir.join("files/Compressed")).unwrap();
         assert!(files.map(|f| f.unwrap()).filter(|f| f.metadata().unwrap().len() == 70_000).count() == 60);
+    }
+
+    /// Draws "Add a link" until these words are there, and a little longer. False when it has closed.
+    #[cfg(feature = "demo")]
+    fn add_until(b: &mut Bench, words: &str) -> (String, bool) {
+        for _ in 0..3000 {
+            b.s.snapshot = b.s.engine.snapshot();
+            b.time = Some(b.time.unwrap_or(0.0) + 0.02);
+            let (said, open) = b.show(vec![], |ui, b| add_link(ui, &mut b.s));
+            if said.contains(words) || !open {
+                return (said, open);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("{words:?} does not come");
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_page_from_the_question_to_its_video() {
+        let enter = |b: &mut Bench, later: f64| {
+            b.time = Some(b.time.unwrap() + later);
+            b.show(vec![key(Key::Enter, true)], |ui, b| add_link(ui, &mut b.s));
+            b.show(vec![key(Key::Enter, false)], |ui, b| add_link(ui, &mut b.s))
+        };
+        let has = |said: &str, yes: &[&str], no: &[&str]| {
+            let lines: Vec<_> = said.lines().collect();
+            assert!(yes.iter().all(|w| lines.contains(w)) && !no.iter().any(|w| lines.contains(w)), "{said}");
+        };
+        for alone in [false, true] {
+            let mut b = Bench::new(if alone { "page-alone" } else { "page" });
+            b.s.engine.page_is("helper");
+            b.s.add = AddLink { open: true, ..Default::default() };
+            if alone { b.s.add = AddLink::page("https://vimeo.com/76979871".into(), 1) } else { b.s.add.paste("https://vimeo.com/76979871") }
+            let (said, _) = add_until(&mut b, "This page needs a helper");
+            has(&said, &["yt-dlp finds the video. Free, 24 MB, from GitHub.", "Cancel", "Get it"], &["Download", "Later"]);
+            assert_eq!(said.contains("from vimeo.com"), alone);
+            assert_eq!(said.contains("Paste several links"), !alone);
+            // Meant for "Download", which was there a moment ago.
+            enter(&mut b, 0.01);
+            let (said, _) = add_until(&mut b, "This page needs a helper");
+            has(&said, &["Get it"], &[]);
+            enter(&mut b, 1.0);
+            let (said, _) = add_until(&mut b, "Getting yt-dlp");
+            has(&said, &["9 of 24 MB", "Cancel"], &["Get it", "Download", "Later"]);
+            b.s.engine.page_is("looking");
+            let (said, _) = add_until(&mut b, "Looking for the video");
+            has(&said, &["This takes a few seconds.", "Cancel"], &["Later", "Get it"]);
+            assert_eq!(said.lines().any(|l| l == "Download"), !alone);
+            assert!(enter(&mut b, 1.0).1 && b.s.found.is_none());
+            // Its qualities have a window of their own.
+            b.s.engine.page_is("found");
+            assert!(!add_until(&mut b, "never").1);
+            assert_eq!(b.s.found, Some(8));
+            assert!(b.s.add.links.is_empty() && b.s.started.is_none());
+        }
+        for (state, title) in [("none", "No video on this page"), ("protected", "This video is copy-protected"), ("offline", "You're offline"), ("signin", "This page wants you to sign in")] {
+            let mut b = Bench::new("page-no");
+            b.s.engine.page_is(state);
+            b.s.add = AddLink { open: true, ..Default::default() };
+            b.s.add.paste("https://vimeo.com/76979871");
+            let (said, _) = add_until(&mut b, title);
+            has(&said, &["Download", "Cancel"], &["Later", "Get it"]);
+            assert!(enter(&mut b, 1.0).1);
+        }
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_page_does_not_hold_up_files() {
+        let mut b = Bench::new("page-files");
+        b.s.engine.page_is("helper");
+        b.s.add = AddLink { open: true, ..Default::default() };
+        b.s.add.paste("https://example.org/a.zip https://example.org/b.zip https://vimeo.com/76979871");
+        let (said, _) = add_until(&mut b, "4.2 GB together");
+        assert!(said.contains("2 files") && said.contains("76979871: This page needs a helper.") && !said.contains("Get it"), "{said}");
+        let mut a = std::mem::take(&mut b.s.add);
+        a.press(Go::Download, &b.s, &b.ctx);
+        b.s.add = a;
+        let (said, open) = add_until(&mut b, "Get it");
+        assert!(open && said.contains("This page needs a helper") && b.s.add.links == "https://vimeo.com/76979871", "{said}");
+        assert_eq!(b.s.engine.snapshot().downloads.iter().filter(|d| d.id >= 500 && d.saved).count(), 2);
     }
 
     #[test]

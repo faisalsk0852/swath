@@ -13,5 +13,6 @@ mod lifecycle;
 mod post;
 mod rig;
 mod server;
+mod sites;
 mod speed;
 mod video;

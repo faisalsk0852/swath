@@ -3,7 +3,9 @@
 //! `manager` owns the list and starts runs, `transfer` is one run of one download,
 //! `job` is what both know about it.
 mod connection;
+mod answer;
 mod file;
+mod helper;
 #[cfg(feature = "hooks")]
 pub mod hooks;
 mod http;
@@ -53,6 +55,8 @@ struct Inner {
     core: Arc<Core>,
     tx: UnboundedSender<Msg>,
     runtime: runtime::Handle,
+    /// Something new to show, see `Engine::start`.
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Engine {
@@ -62,14 +66,15 @@ impl Engine {
     pub fn start(data_dir: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> io::Result<Engine> {
         os::more_files();
         fs::create_dir_all(&data_dir)?;
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let (core, first) = Core::load(data_dir)?;
         let rt = runtime::Builder::new_multi_thread()
             .worker_threads(thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4)))
             .enable_all()
             .build()?;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let inner = Inner { core: core.clone(), tx, runtime: rt.handle().clone() };
-        let mut manager = Manager::new(core, first, Box::new(wake));
+        let inner = Inner { core: core.clone(), tx, runtime: rt.handle().clone(), wake: wake.clone() };
+        let mut manager = Manager::new(core, first, Box::new(move || wake()));
         manager.publish();
         thread::Builder::new().name("engine".into()).spawn(move || {
             rt.block_on(manager.run(rx));
@@ -118,7 +123,9 @@ impl Engine {
                     return Err(Fault::Fatal(Why::Other("This link worked only once, for the browser.".into())));
                 }
                 if p.facts.page && (r.browser.is_some() || !http::page_name(url.path())) {
-                    return Err(Fault::Fatal(Why::Other("This link opens a web page, not a file.".into())));
+                    // A link that only leads to YouTube is one of its links too.
+                    let why = if http::youtube(p.answer.url()) || http::youtube(&url) { Why::YouTube } else { Why::WebPage };
+                    return Err(Fault::Fatal(why));
                 }
                 if r.video {
                     if video::can_be_list(&p) {
@@ -161,6 +168,7 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         _ = self.0.tx.send(Msg::Stop(tx));
         _ = rx.recv_timeout(Duration::from_secs(5));
+        self.0.core.helper.wait();
     }
 }
 
@@ -185,6 +193,7 @@ pub(crate) struct Core {
     /// The program ends, and no file is worth waiting for.
     pub closing: AtomicBool,
     pub refused: Mutex<Vec<(Id, Why)>>,
+    pub helper: helper::Helper,
     /// How many times somebody asked for a save.
     asked: AtomicU64,
     /// Up to which of them the last save counts, and what went wrong with it.
@@ -269,6 +278,7 @@ impl Core {
             trash: Mutex::new(saved.trash),
             closing: AtomicBool::new(false),
             refused: Default::default(),
+            helper: helper::Helper::load(&dir),
             asked: AtomicU64::new(0),
             saving: Mutex::default(),
             dir,

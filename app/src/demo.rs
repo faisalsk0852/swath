@@ -36,7 +36,7 @@ pub fn firefox_forgets() -> bool {
 }
 
 #[derive(Clone)]
-pub struct Engine(Arc<Mutex<(Vec<Download>, Settings, Vec<(Id, Why)>)>>, Arc<dyn Fn() + Send + Sync>);
+pub struct Engine(Arc<Mutex<(Vec<Download>, Settings, Vec<(Id, Why)>)>>, Arc<dyn Fn() + Send + Sync>, Arc<Mutex<String>>);
 
 impl Engine {
     pub fn newest(&self, _: &str) -> Result<Release, Why> {
@@ -124,7 +124,7 @@ impl Engine {
         }
         match screen.as_str() {
             // One that the list does not show, as a pattern for `offer`.
-            "empty" | "first" => {
+            "empty" | "empty-helper" | "first" => {
                 list.truncate(1);
                 (list[0].saved, list[0].state, list[0].speed) = (false, State::Paused, 0);
             }
@@ -181,7 +181,9 @@ impl Engine {
             }
             _ => {}
         }
-        Ok(Engine(Arc::new(Mutex::new((list, s, vec![]))), Arc::new(wake)))
+        // How it goes with every web page, from the end of the name of the screen.
+        let page = screen.split_once('-').map_or("", |s| if s.1 == "several" { "helper" } else { s.1 }).to_owned();
+        Ok(Engine(Arc::new(Mutex::new((list, s, vec![]))), Arc::new(wake), Arc::new(Mutex::new(page))))
     }
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
@@ -247,6 +249,10 @@ impl Engine {
         if name.starts_with("missing") {
             return Err(Why::NotFound);
         }
+        // As on most sites, the address of a page has no ending.
+        if !name.contains('.') {
+            return Err(if r.url.contains("youtube.com") { Why::YouTube } else { Why::WebPage });
+        }
         (d.id, d.name, d.url) = (500 + g.0.len() as u64, name, r.url);
         (d.size, d.done, d.speed, d.eta_secs, d.connections) = (Some(2_100_000_000), 0, 0, None, 0);
         (d.saved, d.state) = (false, State::Downloading);
@@ -254,6 +260,37 @@ impl Engine {
         let id = d.id;
         g.0.insert(0, d);
         Ok(id)
+    }
+
+    pub fn look(&self, _: &str) -> Id {
+        1
+    }
+    pub fn forget(&self, _: Id) {}
+    pub fn looking(&self, _: Id) -> Option<Search> {
+        let other = |s: &str| Search::Nothing(Why::Other(s.into()));
+        Some(match self.2.lock().unwrap().as_str() {
+            "helper" => Search::NeedsHelper(None),
+            "damaged" => Search::NeedsHelper(Some(Why::Other("The file arrived damaged.".into()))),
+            "getting" => Search::Getting(9_000_000, HELPER_SIZE),
+            "found" => Search::Found(8),
+            "none" => Search::Nothing(Why::NoVideo),
+            "protected" => Search::Nothing(Why::Protected),
+            "offline" => Search::Nothing(Why::Offline),
+            "signin" => other("This page wants you to sign in. Swath can't do that for you."),
+            _ => Search::Looking,
+        })
+    }
+    pub fn page_is(&self, state: &str) {
+        *self.2.lock().unwrap() = state.into();
+    }
+    pub fn get_helper(&self) {
+        self.page_is("getting");
+    }
+    pub fn helper(&self) -> Option<u64> {
+        (*self.2.lock().unwrap() != "bare").then_some(HELPER_SIZE)
+    }
+    pub fn remove_helper(&self) {
+        self.page_is("bare");
     }
 
     pub fn stop(&self) {}
@@ -380,7 +417,7 @@ pub fn run() -> eframe::Result {
             match screen.as_str() {
                 _ if cards.is_open() => cards.show(ui, s),
                 _ if s.setup.is_some() && is_setup(screen) => _ = small::setup(ui, setup, s),
-                "add" => _ = small::add_link(ui, s),
+                _ if screen.starts_with("add") || screen.starts_with("page") => _ = small::add_link(ui, s),
                 "news" => _ = small::news(ui, &mut self.5, s),
                 _ if screen.starts_with("feedback") => _ = small::feedback(ui, &mut self.6, s),
                 _ => main.show(ui, s),
@@ -397,14 +434,14 @@ pub fn run() -> eframe::Result {
     fn is_setup(screen: &str) -> bool {
         ["setup-chrome", "setup-edge", "setup-firefox", "connected"].contains(&screen)
     }
-    let is_small = is_setup(&screen) || ["capture", "video", "progress", "finished", "add", "news"].contains(&screen.as_str()) || screen.starts_with("feedback");
+    let is_small = is_setup(&screen) || ["capture", "video", "progress", "finished", "news"].contains(&screen.as_str()) || ["feedback", "add", "page"].iter().any(|s| screen.starts_with(s));
     let main = MainWindow {
         settings: Page::ALL.iter().find(|p| p.1.to_lowercase() == screen.split("-").next().unwrap_or("").replace("away", "folders").replace("connect", "browsers").replace("gone", "browsers")).map(|p| p.0),
         limit_open: screen == "limit",
         ..Default::default()
     };
     let engine = Engine::start(PathBuf::new(), || {}).expect("demo engine");
-    let mut s = Shared { snapshot: engine.snapshot(), settings: engine.settings(), engine, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, refused: Default::default(), updates: Default::default(), feedback: Default::default() };
+    let mut s = Shared { snapshot: engine.snapshot(), settings: engine.settings(), engine, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, found: None, refused: Default::default(), updates: Default::default(), feedback: Default::default() };
     let dark = std::env::var("SWATH_THEME").is_ok_and(|t| t == "dark");
     s.change(|set| set.theme = if dark { swath_core::Theme::Dark } else { swath_core::Theme::Light });
     let mut cards = small::Cards::default();
@@ -414,6 +451,11 @@ pub fn run() -> eframe::Result {
         "progress" => cards.run(s.snapshot.downloads[0].id, Duration::ZERO),
         "finished" => cards.finish(&s.snapshot.downloads[4], true, false, false),
         "add" => s.add.paste("https://example.org/files/photo-library.zip"),
+        "add-youtube" => s.add.paste("https://www.youtube.com/watch?v=aqz-KE-bpKQ"),
+        "add-several" => s.add.paste("https://example.org/files/photo-library.zip https://example.org/files/handbook.pdf https://vimeo.com/76979871"),
+        "empty-helper" => s.add.paste("https://vimeo.com/76979871"),
+        _ if screen.starts_with("add-") => s.add.paste("https://vimeo.com/76979871"),
+        _ if screen.starts_with("page-") => s.add = small::AddLink::page("https://vimeo.com/76979871".into(), 1),
         _ => {}
     }
     if is_setup(&screen) {

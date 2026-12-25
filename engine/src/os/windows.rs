@@ -7,9 +7,11 @@ use std::{
     os::windows::{
         ffi::OsStrExt,
         fs::{FileExt, MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
     },
     path::Path,
+    process::{Child, Command},
     ptr::{null, null_mut},
     sync::atomic::AtomicI32,
     thread,
@@ -19,8 +21,11 @@ use windows_sys::Win32::{
     Foundation::*,
     NetworkManagement::IpHelper::GetNetworkConnectivityHint,
     Networking::WinSock::*,
+    Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash},
     Storage::FileSystem::*,
-    System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE, SystemInformation::GetLocalTime},
+    System::{
+        IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE, JobObjects::*, SystemInformation::GetLocalTime, Threading::CREATE_NO_WINDOW,
+    },
     UI::Shell::*,
 };
 
@@ -264,6 +269,53 @@ pub fn online() -> bool {
     let known = unsafe { GetNetworkConnectivityHint(&mut hint) } == 0;
     let off = [NetworkConnectivityLevelHintNone, NetworkConnectivityLevelHintLocalAccess];
     !(known && off.contains(&hint.ConnectivityLevel))
+}
+
+// Another program
+
+/// A program with all that it starts. Dropping this ends every one of them, and so does the end of Swath,
+/// however it comes.
+pub struct Tree {
+    pub child: Child,
+    /// Windows ends what is in it when its last handle closes.
+    _job: OwnedHandle,
+}
+
+impl Tree {
+    /// Without a window.
+    pub fn start(mut c: Command) -> io::Result<Tree> {
+        // SAFETY: a new handle that nobody else has.
+        let job = unsafe {
+            let h = CreateJobObjectW(null(), null());
+            if h.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            OwnedHandle::from_raw_handle(h)
+        };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = size_of_val(&limits) as u32;
+        // SAFETY: `limits` has the size and the type that this class of information wants.
+        ok(unsafe { SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation, (&raw const limits).cast(), size) })?;
+        let mut child = c.creation_flags(CREATE_NO_WINDOW).spawn()?;
+        // shortcut: what it starts before this line would stay outside. yt-dlp unpacks itself first, for some
+        // hundred milliseconds. Start it suspended when another program needs this.
+        // SAFETY: both handles are open.
+        ok(unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) }).inspect_err(|_| _ = child.kill())?;
+        Ok(Tree { child, _job: job })
+    }
+}
+
+/// Only the Mac asks whether a file may be started.
+pub fn may_run(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn sha256(data: &[u8]) -> Option<[u8; 32]> {
+    let (length, mut sum) = (u32::try_from(data.len()).ok()?, [0; 32]);
+    // SAFETY: `data` and `sum` are as long as this says, and the algorithm needs no key.
+    let r = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, null(), 0, data.as_ptr(), length, sum.as_mut_ptr(), 32) };
+    (r == 0).then_some(sum)
 }
 
 // The rest

@@ -7,6 +7,7 @@ A calm, fast download manager for Windows, written in Rust.
 - Up to 32 connections for each file, and it backs off when a server wants fewer.
 - Catches the downloads you click in Chrome, Edge and Firefox.
 - "Download video" on videos in web pages, with a choice of qualities. Not on YouTube, and not for protected videos.
+- Finds the video behind the address of a page on 1,800 sites, with the free helper [yt-dlp](https://github.com/yt-dlp/yt-dlp), which Swath gets when you first need it.
 - Goes on after a pause, a restart or a power cut.
 - Sorts files into folders by type, with a speed limit that can follow the clock.
 - Light, dark, or as Windows is set.

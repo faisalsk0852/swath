@@ -356,7 +356,7 @@ impl Manager {
         }
         rec.dir = s.dir_of(s.folder_for(&rec.name));
         rec.url = r.url.trim().into();
-        (rec.browser, rec.referrer, rec.user_agent) = (r.browser, r.referrer, r.user_agent);
+        (rec.browser, rec.referrer, rec.user_agent, rec.page) = (r.browser, r.referrer, r.user_agent, r.page);
         let job = Arc::new(Job::new(rec, a.who, false));
         let mut item = Item::new(job.clone());
         match a.first {

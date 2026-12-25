@@ -11,6 +11,27 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// `host` is this site or a part of it, such as www. A dot at the end is the same host.
+pub fn is_site(host: &str, site: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host.strip_suffix(site).is_some_and(|h| h.is_empty() || h.ends_with('.'))
+}
+
+/// YouTube's terms do not allow downloads. This is the one list for every lock in the program; the extension has its own.
+pub fn is_youtube(host: &str) -> bool {
+    const SITES: [&str; 8] = [
+        "youtube.com",
+        "youtube-nocookie.com",
+        "youtu.be",
+        "googlevideo.com",
+        "youtube.googleapis.com",
+        "youtubeeducation.com",
+        "youtubekids.com",
+        "yt.be",
+    ];
+    SITES.iter().any(|s| is_site(host, s))
+}
+
 /// What a browser, a pasted link or a retry hands to the engine.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +55,8 @@ pub struct Request {
     /// A DASH list that the extension has written, for a site that gives its own player none. `url` is then
     /// one of the files in it.
     pub list: Option<String>,
+    /// The web page that `Engine::look` has found this video on. The windows show its site.
+    pub page: Option<String>,
 }
 
 // Hand-written so that cookies cannot reach a log through {:?}.
@@ -244,10 +267,31 @@ pub enum Why {
     FileChanged,
     /// Encrypted or copy-protected video.
     Protected,
+    /// The link opens a web page, not a file. `Engine::look` may find a video there.
+    WebPage,
+    NoVideo,
+    /// Its terms do not allow downloads.
+    YouTube,
     DiskFull { need: u64 },
     CannotWrite(String),
     Other(String),
 }
+
+/// How far Swath is with finding the video of a web page. See docs/SITES.md.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Search {
+    /// The program yt-dlp is not here yet, and only a person may ask for it. With the reason when it did not arrive.
+    NeedsHelper(Option<Why>),
+    /// It is on its way: the bytes that are here, and all.
+    Getting(u64, u64),
+    Looking,
+    /// In the list, as after `offer`.
+    Found(Id),
+    Nothing(Why),
+}
+
+/// What the file of yt-dlp has in bytes, for as long as nobody has asked the server.
+pub const HELPER_SIZE: u64 = if cfg!(target_os = "macos") { 37_929_376 } else { 23_676_803 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum State {
@@ -288,7 +332,7 @@ pub struct Download {
     pub id: Id,
     pub name: String,
     pub url: String,
-    /// Host name of the link, for "from example.org".
+    /// Host name of the link or of its web page, for "from example.org".
     pub host: String,
     pub dir: PathBuf,
     pub size: Option<u64>,
@@ -402,6 +446,16 @@ mod tests {
         assert!(!r("0.2.0").is_newer("0.2.0") && !r("0.1.9").is_newer("0.2.0"));
         for no in ["", "1", "1.2", "1.2.3.4", "1.2.x", "+1.2.3", "01.2.3", "1.2.-3", " 1.2.3"] {
             assert!(Release::parts(no).is_none() && !r(no).is_newer("0.0.0"), "{no}");
+        }
+    }
+
+    #[test]
+    fn youtube_in_each_of_its_names() {
+        for host in ["youtube.com", "WWW.YouTube.com.", "music.youtube.com", "youtu.be", "rr3---sn-a.googlevideo.com", "www.youtube-nocookie.com", "youtube.googleapis.com", "yt.be"] {
+            assert!(is_youtube(host), "{host}");
+        }
+        for host in ["", "notyoutube.com", "youtube.com.example.org", "googleapis.com", "vimeo.com"] {
+            assert!(!is_youtube(host), "{host}");
         }
     }
 

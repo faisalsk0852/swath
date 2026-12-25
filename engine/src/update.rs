@@ -22,8 +22,13 @@ impl Engine {
 
     /// A small file as it is, at most `most` bytes. `step` hears how much is there, and false from it ends this.
     pub fn get(&self, url: &str, most: usize, mut step: impl FnMut(u64) -> bool) -> Result<Vec<u8>, Why> {
+        self.get_of(url, most, |n, _| step(n))
+    }
+
+    /// The same. `step` also hears the size of the file, when the server tells it.
+    pub(crate) fn get_of(&self, url: &str, most: usize, mut step: impl FnMut(u64, Option<u64>) -> bool) -> Result<Vec<u8>, Why> {
         let load = async {
-            let (mut r, _) = self.0.core.http.get(&http::link(url)?, &Who::default(), HeaderMap::new()).await?;
+            let (mut r, facts) = self.0.core.http.get(&http::link(url)?, &Who::default(), HeaderMap::new()).await?;
             let mut all = vec![];
             loop {
                 let part = timeout(SILENCE, r.chunk()).await.map_err(|_| Fault::Dropped)?;
@@ -32,7 +37,7 @@ impl Engine {
                 if all.len() > most {
                     return Err(Fault::Fatal(Why::Other("The file is larger than it should be.".into())));
                 }
-                if !step(all.len() as u64) {
+                if !step(all.len() as u64, facts.length) {
                     return Err(Fault::Stopped);
                 }
             }

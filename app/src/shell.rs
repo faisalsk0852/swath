@@ -61,6 +61,8 @@ enum Event {
     Quit,
     Seen(String),
     Caught(Id),
+    /// A browser has handed over a web page, and Swath looks for its video.
+    Page(String, Id),
     /// What is in the clipboard, asked for at this moment.
     Clipboard(Instant, u32, String),
     /// From the menus at the top of the screen.
@@ -118,7 +120,14 @@ impl Link {
                 }
                 let by_hand = r.video || r.browser.is_none();
                 // The host gives up after 9 s; a later "Accepted" would leave the person with two copies.
-                let Ok(id) = self.engine.offer(r, Duration::from_secs(7)) else { return FromApp::Refused };
+                let id = match self.engine.offer(r.clone(), Duration::from_secs(7)) {
+                    Ok(id) => id,
+                    // That can take a minute, so the answer comes first, and a window shows how it goes.
+                    Err(why) => match page_of(&r, &why) {
+                        Some(page) if !self.quits.load(Relaxed) => return FromApp::Accepted { id: self.engine.look(page) },
+                        _ => return FromApp::Refused,
+                    },
+                };
                 let size = self.engine.snapshot().downloads.iter().find(|d| d.id == id).and_then(|d| d.size);
                 // Nobody would ask about it any more when Quit was pressed meanwhile.
                 if !by_hand && size.is_some_and(|b| b < s.min_catch_bytes) || self.quits.load(Relaxed) {
@@ -133,16 +142,17 @@ impl Link {
     /// The browser has our answer, or it gave up waiting and downloads the file itself.
     fn sent(&self, reply: FromApp, written: bool) {
         match reply {
-            FromApp::Accepted { id } if written => self.tell(Event::Caught(id)),
-            FromApp::Accepted { id } => self.engine.send(Command::Cancel(id)),
+            FromApp::Accepted { id } if written => self.tell(match self.engine.page(id) {
+                Some(page) => Event::Page(page, id),
+                None => Event::Caught(id),
+            }),
+            FromApp::Accepted { id } => {
+                self.engine.forget(id);
+                self.engine.send(Command::Cancel(id));
+            }
             _ => {}
         }
     }
-}
-
-/// `host` is this site or a part of it, such as www.
-fn is_site(host: &str, site: &str) -> bool {
-    host.strip_suffix(site).is_some_and(|h| h.is_empty() || h.ends_with('.'))
 }
 
 /// The rules for downloads that a browser hands over by itself. "Download with Swath" names no browser,
@@ -158,13 +168,25 @@ fn leave_to_browser(s: &Settings, r: &Request) -> bool {
 
 /// YouTube's terms do not allow downloads. The extension shows no button there; this is the second lock.
 fn no_video_from(r: &Request) -> bool {
-    let theirs = |url: &str| {
-        let host = small::host(url).unwrap_or_default();
-        // A dot at the end is the same host.
-        let host = host.trim_end_matches('.');
-        ["youtube.com", "youtube-nocookie.com", "youtu.be", "googlevideo.com"].iter().any(|site| is_site(host, site))
-    };
+    let theirs = |url: &str| is_youtube(&small::host(url).unwrap_or_default());
     r.video && (theirs(&r.url) || r.referrer.as_deref().is_some_and(theirs))
+}
+
+/// Where else the video may be when `offer` has found none: behind the link from the browser's menu, or on the page
+/// with the button. Never for what a browser hands over by itself.
+fn page_of<'a>(r: &'a Request, why: &Why) -> Option<&'a str> {
+    match why {
+        // The window says why.
+        Why::WebPage | Why::YouTube if !r.video && r.browser.is_none() => Some(&r.url),
+        Why::Protected | Why::YouTube => None,
+        // shortcut: a browser tells another server only which site it is on, and the front page has another video.
+        // The extension could send the address of the page itself, with its next version.
+        _ if r.video => r.referrer.as_deref().filter(|p| {
+            let path = p.split_once("://").and_then(|p| p.1.split_once('/')).map_or("", |p| p.1);
+            !path.is_empty()
+        }),
+        _ => None,
+    }
 }
 
 /// Everything the windows share. Whichever window draws holds the lock.
@@ -376,7 +398,7 @@ impl Shell {
         let mut updates = Updates::load(win::data_dir().join("update.json"));
         updates.arrived().into_iter().for_each(|id| engine.send(Command::Resume(id)));
         update::clean_up();
-        let s = Shared { engine, snapshot: before.clone(), settings, adding: false, add: Default::default(), new_link: None, copied, setup: None, started: None, refused: Default::default(), updates, feedback: Default::default() };
+        let s = Shared { engine, snapshot: before.clone(), settings, adding: false, add: Default::default(), new_link: None, copied, setup: None, started: None, found: None, refused: Default::default(), updates, feedback: Default::default() };
         let mut main = MainWindow::default();
         if s.updates.fresh || s.updates.step != update::Step::Rest {
             main.settings = Some(Page::About);
@@ -480,6 +502,13 @@ impl Shell {
                     g.s.send(Command::Save { id, dir: d.dir.clone(), name: None });
                     g.cards.run_new(id);
                 }
+            }
+            Event::Page(url, look) => {
+                g.by_itself = Some(Instant::now());
+                // Next to links that wait there already it is one more of them.
+                if g.s.adding || !g.s.add.links.trim().is_empty() { g.s.add.add_page(url, look) } else { g.s.add = AddLink::page(url, look) }
+                g.s.adding = true;
+                g.front_add |= g.s.settings.bring_to_front;
             }
             Event::Clipboard(at, number, text) => self.clipboard = Some((at, number, text)),
             #[cfg(target_os = "macos")]
@@ -708,6 +737,10 @@ impl eframe::App for Shell {
         self.plan_start(g);
         if let Some(id) = g.s.started.take() {
             g.cards.run_new(id);
+        }
+        if let Some(id) = g.s.found.take() {
+            g.cards.ask(id, win::window(CARDS).is_some_and(win::is_minimised));
+            g.front_cards = true;
         }
         if let Some(id) = g.s.new_link.take() {
             g.main.ask_link(id);
@@ -1340,6 +1373,33 @@ mod tests {
         assert!(refused(true, "https://cdn.example.org/a.m3u8", Some("https://www.youtube.com/watch")));
         assert!(!refused(true, "https://notyoutube.com/a", Some("https://example.org/youtube.com")));
         assert!(!refused(false, "https://www.youtube.com/a", None), "an ordinary file is none of this");
+    }
+
+    #[test]
+    fn where_else_a_video_may_be() {
+        let (link, page) = ("https://a.org/watch/1", "https://b.org/film?x=1");
+        let r = |video: bool, browser: Option<&str>, referrer: &str| Request {
+            url: link.into(),
+            referrer: Some(referrer.into()),
+            browser: browser.map(Into::into),
+            video,
+            ..Default::default()
+        };
+        // From the menu
+        assert_eq!(page_of(&r(false, None, page), &Why::WebPage), Some(link));
+        assert_eq!(page_of(&r(false, None, page), &Why::YouTube), Some(link));
+        assert_eq!(page_of(&r(false, None, page), &Why::NotFound), None);
+        // Caught by itself
+        assert_eq!(page_of(&r(false, Some("chrome"), page), &Why::WebPage), None);
+        // The button
+        for why in [Why::WebPage, Why::LinkExpired, Why::Dropped, Why::Other("No.".into())] {
+            assert_eq!(page_of(&r(true, None, page), &why), Some(page));
+            assert_eq!(page_of(&r(true, None, "https://b.org/"), &why), None);
+            assert_eq!(page_of(&r(true, None, "https://b.org"), &why), None);
+        }
+        for why in [Why::Protected, Why::YouTube] {
+            assert_eq!(page_of(&r(true, None, page), &why), None);
+        }
     }
 
     #[test]

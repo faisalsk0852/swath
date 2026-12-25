@@ -12,7 +12,7 @@ use std::{
     net::IpAddr,
     time::{Duration, Instant, SystemTime},
 };
-use swath_core::{Request, Why};
+use swath_core::{Request, Why, is_site, is_youtube};
 
 const CONNECT: Duration = Duration::from_secs(15);
 const HEADERS: Duration = Duration::from_secs(30);
@@ -89,7 +89,7 @@ impl Who {
     fn may_ask(&self, url: &Url) -> Result<(), Fault> {
         let from = self.referrer.as_ref().is_some_and(youtube);
         match self.video && (from || youtube(url)) {
-            true => Err(Fault::Fatal(Why::Other("Swath doesn't download videos from YouTube. Its terms don't allow it.".into()))),
+            true => Err(Fault::Fatal(Why::YouTube)),
             false => Ok(()),
         }
     }
@@ -122,11 +122,12 @@ fn referer(page: &Url, to: &Url) -> String {
     page.into()
 }
 
-fn youtube(url: &Url) -> bool {
-    // A dot at the end is the same host.
-    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
-    let site = |s: &str| host.strip_suffix(s).is_some_and(|h| h.is_empty() || h.ends_with('.'));
-    ["youtube.com", "youtube-nocookie.com", "youtu.be", "googlevideo.com"].into_iter().any(site)
+/// YouTube itself, or a mirror that passes its files on under a name of its own.
+pub fn youtube(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let mirrored = || ["/videoplayback", "/latest_version"].iter().any(|p| url.path().ends_with(p));
+    // Google Drive calls people's own videos the same.
+    is_youtube(host) || mirrored() && !is_site(host, "google.com")
 }
 
 fn downgrade(from: &Url, to: &Url) -> bool {
@@ -516,6 +517,10 @@ mod tests {
         }
         assert!(!may(true, Some("https://www.youtube.com/watch"), "https://example.com/a.mp4"));
         assert!(may(true, Some("https://example.com/"), "https://notyoutube.com/youtube.com/a.mp4"));
+        // Mirrors
+        assert!(!may(true, None, "https://mirror.example.org/videoplayback?itag=22"));
+        assert!(!may(true, None, "https://mirror.example.org/latest_version?id=x&itag=22"));
+        assert!(may(true, None, "https://doc-0s.c.drive.google.com/videoplayback?id=x"));
     }
 
     #[test]

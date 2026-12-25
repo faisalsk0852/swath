@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # On a Mac: builds dist/Swath.app for Apple silicon and Intel, and dist/Swath-<version>-mac.zip for updates.
+# bundle.sh this-mac: only for the chip of this Mac, which takes half the time. For trying it, not for a release.
 # Needs Rust (https://rustup.rs) with Apple's command line tools, and Node.js for the extension.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -13,14 +14,18 @@ version=$(sed -n '/^version = "/{s/^version = "\([^"]*\)".*/\1/p;q;}' Cargo.toml
 between=$'\x1f'
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=home$between--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo$between--remap-path-prefix=$PWD=swath"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo build --release --locked -p swath -p swath-link --target aarch64-apple-darwin --target x86_64-apple-darwin
+targets=(aarch64-apple-darwin x86_64-apple-darwin)
+if [ "${1:-}" = this-mac ]; then targets=("$(rustc -vV | sed -n 's/^host: //p')"); fi
+rustup target add "${targets[@]}"
+cargo build --release --locked -p swath -p swath-link "${targets[@]/#/--target=}"
 node extension/build.mjs
 
 rm -rf "$app" "dist/Swath-$version-mac.zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/extension"
 for p in swath swath-host; do
-  lipo -create -output "$app/Contents/MacOS/$p" "target/aarch64-apple-darwin/release/$p" "target/x86_64-apple-darwin/release/$p"
+  built=()
+  for t in "${targets[@]}"; do built+=("target/$t/release/$p"); done
+  lipo -create -output "$app/Contents/MacOS/$p" "${built[@]}"
   if LC_ALL=C grep -qF "$HOME/" "$app/Contents/MacOS/$p"; then stop "$p holds the name of this Mac's user."; fi
 done
 cp -R extension/chromium extension/firefox "$app/Contents/Resources/extension/"

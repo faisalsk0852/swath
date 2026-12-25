@@ -20,7 +20,7 @@ export function POST(request) {
     const good =
       Object.hasOwn(LABEL, r?.kind) &&
       isText(r.text, TEXT) &&
-      [r.swath, r.windows].every((v) => /^[\d.]{1,40}$/.test(v)) &&
+      [r.swath, r.windows ?? r.macos].every((v) => /^[\d.]{1,40}$/.test(v)) &&
       Array.isArray(files) &&
       files.length <= FILES &&
       files.every((f) => Array.isArray(f) && f.length > 0 && f.length <= PARTS && f.every((id) => /^[0-9a-f]{40}$/.test(id)));
@@ -46,6 +46,6 @@ export function POST(request) {
       links.push(`[${name}](${await putFile(`${folder}/${name}`, bytes)})`);
     }
     const seen = links.length > 0 ? `Files, which only the owner can open: ${links.join(', ')}\n\n` : '';
-    return putEntry(head, `${words}${seen}Sent with Swath ${r.swath} on Windows ${r.windows}.`, LABEL[r.kind]);
+    return putEntry(head, `${words}${seen}Sent with Swath ${r.swath} on ${r.windows ? `Windows ${r.windows}` : `macOS ${r.macos}`}.`, LABEL[r.kind]);
   });
 }

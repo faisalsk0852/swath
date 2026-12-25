@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use swath_core::{Request, browser};
-use swath_link::{FromApp, MAX_MESSAGE, ToApp, browsers::started_by, call, data_dir, state::note_hello};
+use swath_link::{FromApp, MAX_MESSAGE, ToApp, browsers::started_by, call, data_dir, refused, state::note_hello};
 
 /// An offer brings its own limit, `Request::until`; this one is for everything else.
 const WAIT: Duration = Duration::from_secs(9);
@@ -25,19 +25,31 @@ fn main() -> io::Result<()> {
 fn answer() -> io::Result<FromApp> {
     let begun = Instant::now();
     let mut message = read()?;
-    // The browser may have taken long to start us, and it gives up a fixed time after its question.
-    let until = if let ToApp::Offer(r) = &message { r.until } else { None };
-    let left = || {
-        let ours = WAIT.saturating_sub(begun.elapsed());
-        until.map_or(ours, |t| ours.min((UNIX_EPOCH + Duration::from_millis(t)).duration_since(SystemTime::now()).unwrap_or_default()))
-    };
     // Without a name the person has asked for it by hand, and that stays so.
     if let ToApp::Hello { browser } | ToApp::Offer(Request { browser: Some(browser), .. }) = &mut message
         && let Some(b) = started_by()
     {
         *browser = b.id.into();
     }
-    match &message {
+    let reply = pass_on(&message, begun);
+    // When the app itself says no, it knows why and has noted it.
+    if let (ToApp::Offer(r), Err(e)) = (&message, &reply)
+        && r.video
+    {
+        let why = format!("No answer from Swath: {e}. After {:.1} s.", begun.elapsed().as_secs_f32());
+        let _ = refused::note(&r.url, &why, &data_dir());
+    }
+    reply
+}
+
+fn pass_on(message: &ToApp, begun: Instant) -> io::Result<FromApp> {
+    // The browser may have taken long to start us, and it gives up a fixed time after its question.
+    let until = if let ToApp::Offer(r) = message { r.until } else { None };
+    let left = || {
+        let ours = WAIT.saturating_sub(begun.elapsed());
+        until.map_or(ours, |t| ours.min((UNIX_EPOCH + Duration::from_millis(t)).duration_since(SystemTime::now()).unwrap_or_default()))
+    };
+    match message {
         ToApp::Offer(r) if !r.url.starts_with("http://") && !r.url.starts_with("https://") => {
             return Ok(FromApp::Refused);
         }
@@ -45,18 +57,18 @@ fn answer() -> io::Result<FromApp> {
         _ => {}
     }
     if left().is_zero() {
-        return Ok(FromApp::Refused); // the browser has the file already
+        return Err(io::ErrorKind::TimedOut.into()); // the browser has the file already
     }
-    let mut reply = call(&message, left());
+    let mut reply = call(message, left());
     // A download is worth starting the app for; a browser that merely says hello is not.
     if missing(&reply) && !matches!(message, ToApp::Hello { .. }) {
         start_app()?;
         while missing(&reply) && begun.elapsed() < START_WAIT && !left().is_zero() {
             sleep(Duration::from_millis(30));
-            reply = call(&message, left());
+            reply = call(message, left());
         }
     }
-    if let (ToApp::Offer(r), Ok(FromApp::Accepted { .. })) = (&message, &reply) {
+    if let (ToApp::Offer(r), Ok(FromApp::Accepted { .. })) = (message, &reply) {
         note(r.browser.as_deref().unwrap_or_default());
     }
     reply

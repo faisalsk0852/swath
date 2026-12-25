@@ -258,6 +258,11 @@ pub fn bad_certificate(code: i32) -> bool {
     matches!(code as u32, 0x8009_0322 | 0x8009_0325 | 0x8009_0327 | 0x8009_0328 | 0x8009_2010 | 0x800B_0100..=0x800B_01FF)
 }
 
+/// The server speaks only a newer TLS than the system. Windows 11 has the newest.
+pub fn wants_newer(_: i32) -> bool {
+    false
+}
+
 pub fn online() -> bool {
     let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
     // SAFETY: `hint` is a valid place for the answer.

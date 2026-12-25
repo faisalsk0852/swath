@@ -21,6 +21,16 @@ Approved on 2026-12-25. Figma page "Zen design", section "7 Video from websites"
 
 **Limits of the first version:** H.264 or H.265 with AAC, because these fit into MP4 without re-encoding. Other formats are left out of the choices; when nothing is left, say so. No subtitles.
 
+**When it did not work.** The page only says "Swath can't download this video". Why is in `refused-videos.txt` in the data folder: `~/Library/Application Support/Swath` on the Mac, `%APPDATA%\Swath` on Windows. It keeps the last 20, each with the time (UTC), the host of the link, the reason and how long that took; never the rest of the link or the title of the page (`link/src/refused.rs`).
+- "Connection dropped" within a second: the server hung up. After 7 s: it was too slow.
+- "TLS 1.3": the server speaks nothing older, and on the Mac Swath uses Apple's Secure Transport, which ends at 1.2. None of 85 well-known hosts for video was like that (2026-12-25).
+- "No answer from Swath": `swath-host` did not reach the app, or not in time.
+- No new line after a click: nobody asked Swath. The extension itself found no list that surely belongs to the video.
+
+Seen on 2026-12-25, on Windows: Dailymotion's player, also inside other sites such as Euronews, gets the button, and then its server says 403. It does that to every request that writes `accept`, `accept-encoding` or `user-agent` in small letters, as our HTTP library does. Not changed: it looks like a rule against programs, and whether Swath should pass it is the owner's decision.
+
+`tools/mac/video.sh` offers a file and a list to a built Swath in the same way as the extension, on a Mac.
+
 ## Shared types
 
 `Request::video`, `Download::choices`, `Download::choice`, `Command::Choose`, `Why::Protected`, `Settings::video_button`, `FromApp::Rules::video_button`.

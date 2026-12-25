@@ -281,18 +281,6 @@ pub fn checked(at: (i64, u16), today: i64) -> String {
     format!("Checked {day} at {:02}:{:02}.", at.1 / 60, at.1 % 60)
 }
 
-/// Year, month and day of the month from days since 1970 (Howard Hinnant's civil_from_days).
-fn date(days: i64) -> (i64, usize, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + (m <= 2) as i64, m as usize, doy - (153 * mp + 2) / 5 + 1)
-}
-
 /// Half of a file, for tests.
 #[cfg(test)]
 pub fn sample(url: &str) -> Download {

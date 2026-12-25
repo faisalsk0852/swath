@@ -311,6 +311,11 @@ pub fn bad_certificate(code: i32) -> bool {
     matches!(code, -67904..=-67585 | -25318 | -9843 | -9815..=-9812 | -9808 | -9807) && code != NOT_ASKED
 }
 
+/// The server speaks only TLS 1.3. errSSLPeerProtocolVersion: it has answered with the alert "protocol version".
+pub fn wants_newer(code: i32) -> bool {
+    code == -9836
+}
+
 /// Is there a way out of this Mac, by the old or the new kind of address? Addresses of its own say nothing
 /// about that: virtual machines and VPNs have some without any line.
 pub fn online() -> bool {

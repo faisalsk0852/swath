@@ -7,6 +7,10 @@ edition.workspace = true
 # Makes real video for tests, also those of other crates.
 clips = ["dep:windows"]
 
+[[example]]
+name = "clip"
+required-features = ["clips"]
+
 [dependencies]
 # DASH lists are XML: a read-only tree that refuses entity bombs and has no dependencies.
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }

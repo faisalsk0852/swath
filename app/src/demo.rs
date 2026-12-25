@@ -31,6 +31,11 @@ pub fn link(id: &str) -> Link {
     }
 }
 
+pub fn has_browser(id: &str) -> bool {
+    let many = std::env::var("SWATH_DEMO").is_ok_and(|s| s == "browsers-many");
+    ["chrome", "edge", "firefox"].contains(&id) || many && ["brave", "opera-gx", "zen"].contains(&id)
+}
+
 pub fn firefox_forgets() -> bool {
     true
 }
@@ -395,7 +400,7 @@ pub fn run() -> eframe::Result {
 
     let screen = std::env::var("SWATH_DEMO").unwrap_or_default();
     fn is_setup(screen: &str) -> bool {
-        ["setup-chrome", "setup-edge", "setup-firefox", "connected"].contains(&screen)
+        screen.starts_with("setup-") || screen == "connected"
     }
     let is_small = is_setup(&screen) || ["capture", "video", "progress", "finished", "add", "news"].contains(&screen.as_str()) || screen.starts_with("feedback");
     let main = MainWindow {
@@ -417,9 +422,9 @@ pub fn run() -> eframe::Result {
         _ => {}
     }
     if is_setup(&screen) {
-        let browser = ["edge", "firefox"].into_iter().find(|b| screen.ends_with(b)).unwrap_or("chrome");
+        let b = browser(screen.trim_start_matches("setup-")).unwrap_or(&BROWSERS[0]);
         let folder = PathBuf::from(r"C:\Program Files\Swath\extension\chromium");
-        s.setup = Some(Setup { browser, folder, paste: format!("{browser}://extensions"), fresh: true, connected: screen == "connected" });
+        s.setup = Some(Setup { browser: b.id, folder, paste: b.page.into(), fresh: true, connected: screen == "connected" });
     }
     if screen.starts_with("about") || ["news", "update"].contains(&screen.as_str()) {
         use crate::update::{Step, VERSION};

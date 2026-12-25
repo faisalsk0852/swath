@@ -681,7 +681,7 @@ fn browsers(ui: &mut Ui, state: &mut State, s: &mut Settings, setup: &mut Option
             }
         }
         if none && links.is_known() {
-            kit::setting(ui, "No browser to connect", "Swath works with Chrome, Edge and Firefox.", |_| ());
+            kit::setting(ui, "No browser to connect", "Swath works with Chrome, Edge, Firefox and browsers like them.", |_| ());
         }
     });
     kit::card(ui, |ui| {

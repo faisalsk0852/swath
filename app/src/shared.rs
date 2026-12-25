@@ -13,7 +13,7 @@ pub use swath_engine::Engine;
 #[cfg(not(feature = "demo"))]
 pub use swath_link::state::Link;
 use crate::{copied::Copied, feedback::Feedback, update::Updates, win, small_windows::AddLink, words};
-use swath_core::{Command, Id, Settings, Snapshot, State, Why};
+use swath_core::{BROWSERS, Command, Id, Settings, Snapshot, State, Why, browser};
 
 pub struct Shared {
     pub engine: Engine,
@@ -38,10 +38,12 @@ pub struct Shared {
 
 /// A browser that the person is connecting. Comes from `win::browser_setup`.
 pub struct Setup {
+    /// Its `Browser::id`.
     pub browser: &'static str,
-    /// The extension, to drag into Chrome or Edge.
+    /// The extension, to drag into Chrome and its like.
     pub folder: PathBuf,
-    /// What the person pastes first: the address of the page of extensions, or the path of the file for Firefox.
+    /// What the person pastes first: the address of the page of extensions, or the path of the file for Firefox
+    /// and its like.
     pub paste: String,
     /// Connect was pressed, and the window has not noticed yet.
     pub fresh: bool,
@@ -77,13 +79,9 @@ impl Shared {
     }
 }
 
-/// As in `Settings::browsers_off`, and what people call them.
-pub const BROWSERS: [(&str, &str); 3] = [("chrome", "Chrome"), ("edge", "Edge"), ("firefox", "Firefox")];
-
 #[cfg(not(feature = "demo"))]
 fn link(id: &str) -> Link {
-    let b = swath_link::browsers::Browser::ALL.into_iter().find(|b| b.id() == id);
-    b.map_or(Link::Never, |b| swath_link::state::state(b, &win::data_dir()))
+    browser(id).map_or(Link::Never, |b| swath_link::state::state(b, &win::data_dir()))
 }
 
 /// Mozilla has not signed the add-on.
@@ -92,11 +90,10 @@ fn firefox_forgets() -> bool {
     !swath_link::browsers::signed()
 }
 
-/// What is known about each browser, in the order of `BROWSERS`.
-#[derive(Clone, Copy)]
+/// What is known about the browsers on this PC.
 struct Known {
-    links: [Link; 3],
-    installed: [bool; 3],
+    /// Id, name and state, in the order of `BROWSERS`.
+    links: Vec<(&'static str, &'static str, Link)>,
     firefox_forgets: bool,
 }
 
@@ -132,7 +129,7 @@ impl Browsers {
                 Err(mpsc::TryRecvError::Disconnected) => self.answer = None,
             }
         }
-        let waits = self.known.is_some_and(|k| k.links.contains(&Link::Waiting));
+        let waits = self.all().any(|b| b.2 == Link::Waiting);
         let (now, front) = ctx.input(|i| (i.time, i.viewport().focused == Some(true)));
         let came = front && !self.front;
         self.front = front;
@@ -147,8 +144,9 @@ impl Browsers {
             let (tx, rx) = mpsc::channel();
             let (ask, has, ctx) = (self.ask, self.has, ctx.clone());
             std::thread::spawn(move || {
-                let links = BROWSERS.map(|b| ask(b.0));
-                _ = tx.send(Known { links, installed: BROWSERS.map(|b| has(b.0)), firefox_forgets: firefox_forgets() });
+                let there = BROWSERS.iter().filter(|b| has(b.id));
+                let links = there.map(|b| (b.id, b.name, ask(b.id))).collect();
+                _ = tx.send(Known { links, firefox_forgets: firefox_forgets() });
                 ctx.request_repaint_of(ViewportId::ROOT);
             });
             (self.answer, self.asked) = (Some(rx), now);
@@ -170,10 +168,7 @@ impl Browsers {
 
     /// The browsers on this PC: id, name and state.
     pub fn all(&self) -> impl Iterator<Item = (&'static str, &'static str, Link)> {
-        let all = self.known.map(|k| BROWSERS.into_iter().zip(k.links).zip(k.installed));
-        // One that is catching is there, wherever it is installed.
-        let there = all.into_iter().flatten().filter(|((_, l), installed)| *installed || *l == Link::Catching);
-        there.map(|(((id, name), l), _)| (id, name, l))
+        self.known.iter().flat_map(|k| k.links.iter().copied())
     }
 
     /// The browsers to choose from while none is connected, else nothing.
@@ -182,7 +177,7 @@ impl Browsers {
     }
 
     pub fn forgets(&self, id: &str) -> bool {
-        id == "firefox" && self.known.is_some_and(|k| k.firefox_forgets)
+        browser(id).is_some_and(|b| b.firefox) && self.known.as_ref().is_some_and(|k| k.firefox_forgets)
     }
 
     /// The first browser that is open and has lost Swath, unless the person knows or wants it so.

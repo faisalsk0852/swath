@@ -42,18 +42,19 @@ macOS may also ask whether Swath may use your Downloads folder. Press "Allow", o
 
 Press "Connect your browser" (or Settings > Browsers > Connect).
 
-### Chrome and Edge
+Swath shows the browsers that are in Applications. It knows Chrome, Edge, Firefox, Brave, Vivaldi, Opera, Opera GX, Chromium, Zen, Waterfox, LibreWolf and Floorp. With Vivaldi and Chromium macOS may not let Swath in; the row of that browser then says so.
+
+### Chrome, Edge, Brave, Vivaldi, Opera and Chromium
 
 1. The browser opens. Press ⌘V, then Return. The address is copied already.
-2. Turn on "Developer mode". Chrome: top right. Edge: bottom left, or in the menu of the page.
-3. Drag "Swath for Chrome" (or Edge) from the small window onto the page and let go at "Drop to install".
+2. Turn on "Developer mode". It is at the top right. Edge: bottom left, or in the menu of the page.
+3. Drag "Swath for Chrome" (or the name of your browser) from the small window onto the page and let go at "Drop to install". Opera: let go in the middle of the page.
 4. The small window shows a check mark. Leave Developer mode on. If Edge asks later whether to turn it off, choose "Not now".
 
-### Firefox
+### Firefox, Zen, Waterfox, LibreWolf and Floorp
 
-1. The right page opens. Press "Load Temporary Add-on".
-2. Press ⇧⌘G, then ⌘V, then Return, and open the file.
-3. Firefox forgets it when it closes, until Mozilla has signed the add-on. Then connect again.
+1. The browser opens and asks whether to add Swath. Press "Add".
+2. That is all. The browser keeps it.
 
 Safari does not work with Swath.
 

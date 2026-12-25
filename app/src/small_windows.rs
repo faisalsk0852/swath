@@ -1277,12 +1277,7 @@ pub fn setup(ui: &mut Ui, w: &mut Setup, s: &mut Shared) -> bool {
     w.guard.wake(ui.ctx(), now);
     let Setup { guard, first, again, pulls, .. } = w;
     first.face(now);
-    let firefox = x.browser == "firefox";
-    let name = match x.browser {
-        "chrome" => "Chrome",
-        "edge" => "Edge",
-        _ => "Firefox",
-    };
+    let Some(&Browser { name, firefox, .. }) = browser(x.browser) else { return false };
     let (enter, esc) = keys(ui);
     let mut open = !esc && !ui.input(|i| i.viewport().close_requested());
     let drawn = kit::progress(ui.ctx(), guard.comes(), 0.4);
@@ -1296,7 +1291,7 @@ pub fn setup(ui: &mut Ui, w: &mut Setup, s: &mut Shared) -> bool {
         kit::text(ui, &title, Font::Title, c.text);
         let failed = matches!(first.last, Some((win::Copying::Locked, _)));
         if firefox {
-            step(ui, 1, "Press Load Temporary Add-on", "Firefox shows the button on the page that just opened.", |_| ());
+            step(ui, 1, "Press Load Temporary Add-on", &format!("{name} shows the button on the page that just opened."), |_| ());
             let is_there = !failed || matches!(again.last, Some((win::Copying::Done, _)));
             let how = if is_there { "The file name is copied." } else { "Press Copy again first. The clipboard was busy." };
             step(ui, 2, here("Paste, then press Enter"), how, |_| ());
@@ -1314,7 +1309,11 @@ pub fn setup(ui: &mut Ui, w: &mut Setup, s: &mut Shared) -> bool {
                 _ => "The switch is at the top right of that page.",
             };
             step(ui, 2, "Turn on Developer mode", how, |_| ());
-            let how = format!("Let go when {name} says \"Drop to install\".");
+            let how = match x.browser {
+                // Nobody writes what Opera says there.
+                "opera" | "opera-gx" => "Let go in the middle of that page.".into(),
+                _ => format!("Let go when {name} says \"Drop to install\"."),
+            };
             step(ui, 3, "Drag this onto the page", &how, |ui| {
                 ui.add_space(8.0);
                 *pulls = piece(ui, &format!("Swath for {name}"));
@@ -1324,7 +1323,7 @@ pub fn setup(ui: &mut Ui, w: &mut Setup, s: &mut Shared) -> bool {
         ui.painter().rect_filled(line, 0.0, c.line);
         ui.horizontal_top(|ui| {
             let (about, label, text, width) = if firefox {
-                ("Firefox forgets Swath when it closes. Then connect it again.".into(), "Copy again", x.paste.clone(), 100.0)
+                (format!("{name} forgets Swath when it closes. Then connect it again."), "Copy again", x.paste.clone(), 100.0)
             } else {
                 let about = here_with("Cannot drag? Press Load unpacked in {}, then paste the folder.", &[name]);
                 (about, "Copy folder", x.folder.display().to_string(), 103.0)
@@ -2569,6 +2568,18 @@ mod tests {
         says(&mut b, &mut w, &[&here_with("In {}, press Ctrl+V, then Enter. The address is copied.", &["Edge"]), "bottom left", "Swath for Edge"], &["Chrome"]);
         b.s.setup.as_mut().unwrap().connected = true;
         says(&mut b, &mut w, &["Edge is connected", "If Edge asks, choose \"Not now\".", "Done"], &["Turn on"]);
+
+        // The browsers that are built on others have their own name and address, Opera also words of its own.
+        b.s.setup = new("brave", "brave://extensions");
+        says(&mut b, &mut w, &["Connect Brave", "Let go when Brave says", "Swath for Brave", "top right"], &["Edge", "Chrome"]);
+        w.first.last = Some((win::Copying::Locked, 0.0));
+        says(&mut b, &mut w, &["Type brave://extensions in Brave"], &[paste]);
+        b.s.setup.as_mut().unwrap().connected = true;
+        says(&mut b, &mut w, &["Brave is connected", "or Brave turns Swath off."], &["Not now"]);
+        b.s.setup = new("opera-gx", "opera://extensions");
+        says(&mut b, &mut w, &["Connect Opera GX", "Let go in the middle of that page.", "Load unpacked in Opera GX"], &["Drop to install"]);
+        b.s.setup = new("zen", "D:/Swath/extension/manifest.json");
+        says(&mut b, &mut w, &["Zen shows the button", "Zen forgets Swath when it closes."], &["Firefox", "Developer mode"]);
 
         b.s.setup = new("firefox", "D:/Swath/extension/manifest.json");
         says(&mut b, &mut w, &["Load Temporary Add-on", "The file name is copied.", "Copy again"], &["Developer mode", "is connected"]);

@@ -5,7 +5,7 @@ A calm, fast download manager for Windows, written in Rust.
 ![The main window of Swath](design/main-light.png)
 
 - Up to 32 connections for each file, and it backs off when a server wants fewer.
-- Catches the downloads you click in Chrome, Edge and Firefox.
+- Catches the downloads you click in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, Opera GX, Chromium, Zen, Waterfox, LibreWolf and Floorp.
 - "Download video" on videos in web pages, with a choice of qualities. Not on YouTube, and not for protected videos.
 - Goes on after a pause, a restart or a power cut.
 - Sorts files into folders by type, with a speed limit that can follow the clock.
@@ -15,7 +15,7 @@ A calm, fast download manager for Windows, written in Rust.
 
 1. Download `Swath-<version>.zip` from the latest release and unpack it to a folder that can stay where it is.
 2. Start `swath.exe`. Windows may warn, because the program has no paid certificate: "More info", then "Run anyway".
-3. Press "Connect your browser". In Firefox you press "Add" once; Chrome and Edge need three short steps, which a small window shows. [START.md](docs/START.md) has them too.
+3. Press "Connect your browser". In Firefox and the browsers built on it you press "Add" once; Chrome, Edge and the others need three short steps, which a small window shows. [START.md](docs/START.md) has them too.
 
 Swath looks for a new version once a day and asks before it installs one. Every version is signed, and Swath refuses anything else.
 

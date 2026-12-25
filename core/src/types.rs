@@ -127,7 +127,7 @@ pub struct Settings {
     pub folders: Vec<Folder>,
 
     pub bring_to_front: bool,
-    /// Browsers the person switched off: "chrome", "edge", "firefox".
+    /// Browsers the person switched off, by their `Browser::id`.
     pub browsers_off: Vec<String>,
     /// Browsers that lost the extension, and the person does not want to hear about it again.
     pub browsers_hidden: Vec<String>,

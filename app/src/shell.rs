@@ -231,6 +231,8 @@ struct Mac {
     unseen: usize,
     /// Keys that the entries of a menu stand for, each with its window.
     typed: Vec<(ViewportId, Input)>,
+    /// The pop-up, and since when it is open.
+    popup: Option<(win::HWND, Instant)>,
 }
 
 struct Tray {
@@ -547,7 +549,7 @@ impl Shell {
             self.mac.unseen = 0;
         }
         let small = g.cards.is_open() || g.s.adding || g.s.setup.is_some() || g.s.updates.open || g.s.feedback.open;
-        if win::come_back(small, self.visible) {
+        if win::come_back(small, self.hwnd, self.visible) {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         let (share, count) = dock(list, self.mac.unseen);
@@ -579,6 +581,27 @@ impl Shell {
             };
             (on, None)
         });
+    }
+
+    /// A pop-up that macOS does not show opens once more, in the way that works beside a program that fills the screen.
+    /// shortcut: only one that has just opened. It does not follow a person who goes to such a program later.
+    #[cfg(target_os = "macos")]
+    fn show_beside_full_screen(&mut self, g: &mut Windows, ctx: &Context) {
+        const A_MOMENT: Duration = Duration::from_millis(300);
+        const NEW: Duration = Duration::from_secs(2);
+        let Some(w) = win::window(CARDS).filter(|w| win::is_visible(*w)) else { return self.mac.popup = None };
+        let since = self.mac.popup.filter(|p| p.0 == w).map_or_else(Instant::now, |p| p.1);
+        self.mac.popup = Some((w, since));
+        match since.elapsed() {
+            t if t < A_MOMENT => ctx.request_repaint_after(A_MOMENT - t),
+            t if t < NEW && !win::is_seen(w) && win::leave_dock() => {
+                g.cards.anew = true;
+                g.front_cards |= g.s.settings.bring_to_front;
+                // A main window that nobody sees leaves out the frame that does it.
+                ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+            }
+            _ => {}
+        }
     }
 
     /// "Ask about links I copied". The clipboard is read here and nowhere else, except for a window
@@ -741,7 +764,10 @@ impl eframe::App for Shell {
             t.say(&g.s.snapshot, g.s.settings.speed_unit);
         }
         #[cfg(target_os = "macos")]
-        self.follow_mac(g, ctx);
+        {
+            self.follow_mac(g, ctx);
+            self.show_beside_full_screen(g, ctx);
+        }
         let title = running.filter(|_| g.cards.is_progress()).or(g.cards.news().map(words::title)).unwrap_or(CARDS.into());
         match win::window(CARDS) {
             None => self.title = CARDS.into(),
@@ -968,10 +994,6 @@ fn menus(tell: mpsc::Sender<Event>, ctx: Context, quits: Arc<AtomicBool>) -> Opt
 impl Shell {
     /// A window of its own with its own repaints, so it works while the main window is hidden.
     fn small(&self, ctx: &Context, title: &'static str, height: f32, on_top: bool, draw: fn(&mut Ui, &mut Windows) -> bool) {
-        #[cfg(target_os = "macos")]
-        if win::window(title).is_none() {
-            win::come_along();
-        }
         let window = kit::frame(ViewportBuilder::default())
             .with_title(title)
             .with_resizable(false)

@@ -636,12 +636,6 @@ pub fn cloak(w: HWND, on: bool) {
     }
 }
 
-/// A test run can try other ways: "all" never leaves the Dock, "agent" always does, "back" returns to it soon.
-fn before() -> &'static str {
-    static HOW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| std::env::var("SWATH_BEFORE").ok().filter(|_| is_test()).unwrap_or_default());
-    &HOW
-}
-
 /// For the small windows: they are on every desktop, so also on the one the person looks at. "Move to the active one"
 /// is not enough, macOS does that only for a program that is in front.
 pub fn keep_picture(w: HWND) {
@@ -1034,29 +1028,37 @@ pub fn show_in_dock(on: bool) {
 }
 
 thread_local! {
-    /// Since when Swath is out of the Dock for a small window.
-    static AWAY: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Swath is out of the Dock for a small window.
+    static AWAY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Before a small window is made. Beside another program that fills the screen macOS shows only windows of programs that
-/// are not in the Dock.
-pub fn come_along() {
-    let Some(app) = app().filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular) else { return };
-    let full = app.currentSystemPresentationOptions().contains(NSApplicationPresentationOptions::FullScreen);
-    if full && before() != "all" || matches!(before(), "agent" | "back") {
-        show_in_dock(false);
-        AWAY.set(Some(Instant::now()));
+/// Whether macOS shows any of this window at the moment. Also true while the person hides the whole app, who wants that.
+pub fn is_seen(w: HWND) -> bool {
+    let seen = |w: Retained<NSWindow>| w.occlusionState().contains(NSWindowOcclusionState::Visible);
+    ns(w).is_some_and(seen) || app().is_some_and(|a| a.isHidden())
+}
+
+/// Beside another program that fills the screen, macOS shows only windows of programs that are not in the Dock, and only
+/// those made after that. False: Swath was not in it.
+pub fn leave_dock() -> bool {
+    if app().is_none_or(|a| a.activationPolicy() != NSApplicationActivationPolicy::Regular) {
+        return false;
     }
+    show_in_dock(false);
+    AWAY.set(true);
+    true
 }
 
-/// Back into the Dock, once no small window is there any more. True as long as that is still to come.
-pub fn come_back(small: bool, main: bool) -> bool {
-    let Some(since) = AWAY.get() else { return false };
-    if small && !(before() == "back" && since.elapsed() > Duration::from_secs(1)) {
+/// Back into the Dock when the small windows have gone. True as long as that is still to come: while Swath is in front
+/// macOS would go to the desktop of the main window, away from what the person looks at.
+pub fn come_back(small: bool, main: HWND, open: bool) -> bool {
+    let Some(app) = app().filter(|_| AWAY.get() && !small) else { return AWAY.get() };
+    if open && app.isActive() && !ns(main).is_some_and(|w| w.isOnActiveSpace()) {
+        app.deactivate();
         return true;
     }
-    AWAY.set(None);
-    if main {
+    AWAY.set(false);
+    if open {
         show_in_dock(true);
     }
     false

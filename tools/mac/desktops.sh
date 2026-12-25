@@ -14,6 +14,8 @@ server=$!
 sleep 2
 link="http://127.0.0.1:$(cat "$work/port")"
 
+press() { osascript -e "tell application \"System Events\" to key code $1"; }
+
 # go <number of the desktop> [new]: through Mission Control, as a person does it. "new" makes one first.
 go() {
   open -a "Mission Control"
@@ -31,12 +33,12 @@ X
   sleep 2
 }
 
-# start <how it was before> <settings> [arguments]
+# start <settings> [arguments]
 start() {
-  export SWATH_BEFORE=$1 SWATH_DATA_DIR=$work/data-$RANDOM
+  export SWATH_DATA_DIR=$work/data-$RANDOM
   mkdir -p "$SWATH_DATA_DIR/files"
-  echo "$2" | sed "s|FILES|$SWATH_DATA_DIR/files|" > "$SWATH_DATA_DIR/settings.json"
-  "$exe/swath" "${@:3}" &
+  echo "$1" | sed "s|FILES|$SWATH_DATA_DIR/files|" > "$SWATH_DATA_DIR/settings.json"
+  "$exe/swath" "${@:2}" &
   pid=$!
   sleep 7
 }
@@ -50,14 +52,14 @@ offer() {
   echo
 }
 
-# comes <name> <what is in front> <how it was before> [arguments]
+# comes <name> <what is in front> [arguments]
 comes() {
-  start "$3" '{"base_dir":"FILES","notify_finished":false}' "${@:4}"
+  start '{"base_dir":"FILES","notify_finished":false}' "${@:3}"
   case $2 in
     desktop) go 2 ;;
     full) "$work/look" cover & other=$!; sleep 6 ;;
   esac
-  local before after
+  local before after left
   before=$("$work/look" windows "$pid" | tr '\n' ';')
   offer "$RANDOM.zip"
   sleep 4
@@ -67,17 +69,24 @@ comes() {
     note "$1: the pop-up is there. Before: $before After: $after"
   else
     note "$1: NO pop-up. Before: $before After: $after"
-    [ -n "$3" ] || failed=1
+    failed=1
   fi
+  # It closes, and the person stays where they are.
+  press 53
+  sleep 4
+  left=$("$work/look" windows "$pid" | tr '\n' ';')
+  note "$1, closed: $("$work/look" dock "$pid"). Windows here: ${left:-none}"
+  [ "$left" = "$before" ] || failed=1
+  [ -n "${3:-}" ] || "$work/look" dock "$pid" | grep -q ^in || failed=1
   kill "$pid" $other 2>/dev/null
   other=
   sleep 2
   [ "$2" != desktop ] || go 1
 }
 
-# flickers <name> <how it was before>
+# flickers <name>
 flickers() {
-  start "$2" '{"base_dir":"FILES","ask_where":false,"notify_finished":false}' --background
+  start '{"base_dir":"FILES","ask_where":false,"notify_finished":false}' --background
   offer "$RANDOM.zip"
   sleep 3
   local x y w h found
@@ -85,23 +94,20 @@ flickers() {
   screencapture -v -V 8 -x -R "$x,$y,$w,$h" "$to/$1.mov"
   found=$("$work/look" film "$to/$1.mov" "$to/$1.png" 2>&1 | tail -n 12)
   note "$1: $found"
-  echo "$found" | grep -q ", 0 with" || [ -n "$2" ] || failed=1
+  echo "$found" | grep -q ", 0 with" || failed=1
   kill "$pid"
   sleep 1
 }
 
-flickers buttons ""
+flickers buttons
 
-comes beside-full full ""
-comes beside-full-agent full agent
-comes beside-full-back full back
-comes beside-full-menu-bar full "" --background
+comes beside-full full
+comes beside-full-menu-bar full --background
 
 made=$(go 2 new)
 note "Second desktop: $made"
 screencapture -x "$to/second-desktop.png"
 case $made in *rror*) open -a "Mission Control"; sleep 2; note "$(osascript -e 'tell application "System Events" to tell process "Dock" to get entire contents of group "Mission Control"' 2>&1 | cut -c1-3000)"; osascript -e 'tell application "System Events" to key code 53' ;; esac
 go 1 >/dev/null
-comes other-desktop desktop ""
-comes other-desktop-all desktop all
+comes other-desktop desktop
 exit $failed

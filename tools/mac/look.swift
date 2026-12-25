@@ -1,5 +1,6 @@
 // Eyes for desktops.sh.
 //   look windows <process id>        the windows of a process that are on the desktop in front: width, height, how solid
+//   look dock <process id>           whether a program is in the Dock
 //   look cover                       a program that fills the screen, until it is stopped
 //   look film <film> <picture.png>   counts what appears for a moment and goes again, in the upper 40 points
 import AVFoundation
@@ -99,6 +100,7 @@ func save(_ frames: [Frame], _ path: String) {
 
 switch arguments.dropFirst().first {
 case "windows": windows(Int(arguments[2])!)
+case "dock": print(NSRunningApplication(processIdentifier: pid_t(arguments[2])!)?.activationPolicy == .regular ? "in the Dock" : "not in the Dock")
 case "film": try await film(arguments[2], arguments[3])
 case "cover":
     let app = NSApplication.shared

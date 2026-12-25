@@ -554,6 +554,7 @@ pub mod icon {
     pub const INFO: &str = "\u{E946}";
     pub const ROUND: &str = "\u{E895}";
     pub const WARNING: &str = "\u{E7BA}";
+    pub const ATTACH: &str = "\u{E723}";
 }
 
 #[derive(Clone, Copy, PartialEq)]

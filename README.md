@@ -28,7 +28,7 @@ bash tools/setup.sh     # once
 bash tools/dist.sh      # builds dist/Swath
 cargo test -p swath -p swath-core -p swath-media -p swath-link
 cargo test -p swath-engine -- --test-threads 6
-node --test extension/background.test.mjs
+node --test extension/background.test.mjs service/service.test.mjs
 ```
 
 | Folder | What is in it |
@@ -39,6 +39,7 @@ node --test extension/background.test.mjs
 | `link` | From the browser to the app |
 | `core` | Types that all of them share |
 | `extension` | The browser extension |
+| `service` | Takes feedback from the app to GitHub, see [FEEDBACK.md](docs/FEEDBACK.md) |
 | `docs` | How it is meant to work: start with [SPEC.md](docs/SPEC.md) |
 
 ## Problems and ideas

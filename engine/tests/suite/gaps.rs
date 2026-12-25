@@ -522,6 +522,24 @@ fn offline_waits_and_carries_on() {
     assert!(s.sent("/f.bin") < f.size * 14 / 10, "sent {}", s.sent("/f.bin"));
 }
 
+#[test]
+fn a_report_says_offline() {
+    let _one = offline_turn();
+    let (s, rig) = (Server::new(), Rig::new());
+    s.file("/x", &File::of("ok"));
+    let post = |path: &str| rig.post(&named(&s, path), "text/plain", b"a".to_vec(), || true);
+    assert_eq!(post("/x"), Ok((200, b"ok".to_vec())));
+    s.serve("/silent", &File::of("ok"), |_, r| r.queue = 0);
+    thread::scope(|t| {
+        let middle = t.spawn(|| post("/silent"));
+        until(5.0, "asked", || (s.live("/silent") == 1).then_some(()));
+        plug(&s, true);
+        assert_eq!(middle.join().unwrap(), Err(Why::Offline));
+    });
+    assert_eq!(post("/x"), Err(Why::Offline));
+    plug(&s, false);
+}
+
 /// Wi-Fi to cable: every connection breaks, and new ones work at once or a moment later.
 #[test]
 fn network_changes_in_the_middle() {

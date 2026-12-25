@@ -7,7 +7,10 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     ptr::{null, null_mut},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc,
+    },
     time::Duration,
 };
 use windows_sys::{
@@ -376,13 +379,27 @@ pub fn clipboard() -> Option<(u32, String)> {
     }
 }
 
-/// The Windows folder dialog. Runs on the window thread and keeps its messages going, so the
-/// window behind it stays alive but cannot be used until the dialog closes.
 pub fn pick_folder(start: &Path) -> Option<PathBuf> {
+    pick(Some(start), None)
+}
+
+/// One file, of those whose names fit `endings` ("*.png;*.mp4"). A test run takes the next one of SWATH_PICK.
+pub fn pick_file(name: &str, endings: &str) -> Option<PathBuf> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    if is_test() && let Ok(files) = std::env::var("SWATH_PICK") {
+        return files.split('|').nth(NEXT.fetch_add(1, Relaxed)).map(PathBuf::from);
+    }
+    pick(None, Some((name, endings)))
+}
+
+/// The Windows dialog for a folder or a file. Runs on the window thread and keeps its messages going, so the
+/// window behind it stays alive but cannot be used until the dialog closes.
+fn pick(start: Option<&Path>, files: Option<(&str, &str)>) -> Option<PathBuf> {
     // windows-sys has no COM interfaces. These are the places of the few methods we need in
     // the function tables of IFileOpenDialog and IShellItem (shobjidl_core.h).
     const RELEASE: usize = 2;
     const SHOW: usize = 3;
+    const SET_FILE_TYPES: usize = 4;
     const SET_OPTIONS: usize = 9;
     const GET_OPTIONS: usize = 10;
     const SET_FOLDER: usize = 12;
@@ -391,7 +408,8 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
     const DIALOG: GUID = GUID::from_u128(0xdc1c5a9c_e88a_4dde_a5a1_60f82a20aef7);
     const I_DIALOG: GUID = GUID::from_u128(0xd57c7288_d4ad_4768_be02_9d969532d960);
     const I_ITEM: GUID = GUID::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c37bfe);
-    const PICK_FOLDERS: u32 = 0x20 | 0x40; // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+    const ON_DISK: u32 = 0x40; // FOS_FORCEFILESYSTEM
+    const PICK_FOLDERS: u32 = 0x20;
     type Obj = *mut c_void;
 
     struct Com(Obj);
@@ -408,12 +426,13 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
     }
 
     // A network drive that does not answer holds whoever asks for 20 s, so another thread asks.
-    // Then, and only then, Windows chooses where the dialog starts.
-    let (tell, told) = mpsc::channel();
-    let start = start.to_owned();
-    // The folder of a rule is made with its first download, so start at the nearest one there is.
-    std::thread::spawn(move || tell.send(start.ancestors().find(|d| d.is_dir()).map(Path::to_owned)));
-    let start = told.recv_timeout(Duration::from_millis(500)).ok().flatten();
+    // Then, and for files, Windows chooses where the dialog starts.
+    let start = start.map(Path::to_owned).and_then(|start| {
+        let (tell, told) = mpsc::channel();
+        // The folder of a rule is made with its first download, so start at the nearest one there is.
+        std::thread::spawn(move || tell.send(start.ancestors().find(|d| d.is_dir()).map(Path::to_owned)));
+        told.recv_timeout(Duration::from_millis(500)).ok().flatten()
+    });
 
     unsafe {
         // winit has set this thread up for COM already; doing it again is harmless.
@@ -425,7 +444,13 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
         let dialog = Com(p);
         let mut options = 0;
         dialog.method::<unsafe extern "system" fn(Obj, *mut u32) -> HRESULT>(GET_OPTIONS)(dialog.0, &mut options);
-        dialog.method::<unsafe extern "system" fn(Obj, u32) -> HRESULT>(SET_OPTIONS)(dialog.0, options | PICK_FOLDERS);
+        dialog.method::<unsafe extern "system" fn(Obj, u32) -> HRESULT>(SET_OPTIONS)(dialog.0, options | ON_DISK | if files.is_none() { PICK_FOLDERS } else { 0 });
+        if let Some((name, endings)) = files {
+            let (name, endings) = (wide(name), wide(endings));
+            let kinds = [Common::COMDLG_FILTERSPEC { pszName: name.as_ptr(), pszSpec: endings.as_ptr() }];
+            type SetTypes = unsafe extern "system" fn(Obj, u32, *const Common::COMDLG_FILTERSPEC) -> HRESULT;
+            dialog.method::<SetTypes>(SET_FILE_TYPES)(dialog.0, 1, kinds.as_ptr());
+        }
         if let Some(dir) = start {
             let mut p = null_mut();
             if SHCreateItemFromParsingName(wide(dir).as_ptr(), null_mut(), &I_ITEM, &mut p) >= 0 {

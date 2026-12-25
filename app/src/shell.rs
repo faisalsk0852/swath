@@ -36,7 +36,8 @@ const CARDS: &str = "Swath download";
 const ADD: &str = "Swath add a link";
 const SETUP: &str = "Swath setup";
 const NEWS: &str = "Swath what's new";
-const SMALL: [&str; 4] = [CARDS, ADD, SETUP, NEWS];
+const FEEDBACK: &str = "Swath feedback";
+const SMALL: [&str; 5] = [CARDS, ADD, SETUP, NEWS, FEEDBACK];
 
 /// What the pipe and the tray icon ask of the window thread.
 enum Event {
@@ -160,11 +161,12 @@ struct Windows {
     cards: Cards,
     setup: small::Setup,
     news: small::News,
+    feedback: small::Feedback,
     /// Bring the pop-up or the add-link window to the front once it is on the screen.
     front_cards: bool,
     front_add: bool,
     /// For each window of `SMALL`: the handle, and how many frames were drawn unseen.
-    seen: [(isize, u32); 4],
+    seen: [(isize, u32); 5],
     /// Clicks go through the pop-up to the window below.
     through: bool,
     /// When Windows or a browser last had a reason to bring the main window up without the person.
@@ -319,14 +321,14 @@ impl Shell {
         let mut updates = Updates::load(win::data_dir().join("update.json"));
         updates.arrived().into_iter().for_each(|id| engine.send(Command::Resume(id)));
         update::clean_up();
-        let s = Shared { engine, snapshot: before.clone(), settings, adding: false, add: Default::default(), new_link: None, copied, setup: None, started: None, refused: Default::default(), updates };
+        let s = Shared { engine, snapshot: before.clone(), settings, adding: false, add: Default::default(), new_link: None, copied, setup: None, started: None, refused: Default::default(), updates, feedback: Default::default() };
         let mut main = MainWindow::default();
         if s.updates.fresh || s.updates.step != update::Step::Rest {
             main.settings = Some(Page::About);
         }
         let setup = small::Setup::default();
-        let news = small::News::default();
-        let w = Windows { s, main, cards, setup, news, front_cards: false, front_add: false, seen: [(0, 0); 4], through: false, by_itself: None };
+        let (news, feedback) = (small::News::default(), small::Feedback::default());
+        let w = Windows { s, main, cards, setup, news, feedback, front_cards: false, front_add: false, seen: [(0, 0); 5], through: false, by_itself: None };
         Ok(Self {
             w: Arc::new(Mutex::new(w)),
             events,
@@ -614,7 +616,7 @@ impl eframe::App for Shell {
             ctx.all_styles_mut(|s| s.animation_time = time);
         }
         let minimised = ctx.input(|i| i.viewport().minimized) == Some(true);
-        for (title, _) in SMALL.iter().zip([g.cards.is_open(), g.s.adding, g.s.setup.is_some(), g.s.updates.open]).filter(|w| w.1) {
+        for (title, _) in SMALL.iter().zip([g.cards.is_open(), g.s.adding, g.s.setup.is_some(), g.s.updates.open, g.s.feedback.open]).filter(|w| w.1) {
             let window = win::window(title);
             // Closed from its taskbar button, or Connect was pressed again. egui does not run a minimised window,
             // which would never hear of it.
@@ -670,7 +672,7 @@ impl eframe::App for Shell {
             self.front_main = true;
             ctx.request_repaint();
         }
-        let (setup, news) = (g.s.setup.is_some(), g.s.updates.open);
+        let (setup, news, feedback) = (g.s.setup.is_some(), g.s.updates.open, g.s.feedback.open);
         drop(lock);
         if cards {
             self.small(&ctx, CARDS, 262.0, on_top, draw_cards);
@@ -684,6 +686,10 @@ impl eframe::App for Shell {
         if news {
             self.small(&ctx, NEWS, 287.0, true, draw_news);
         }
+        if feedback {
+            // Not on top: people look at what they write about.
+            self.small(&ctx, FEEDBACK, 339.0, false, draw_feedback);
+        }
     }
 
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
@@ -692,6 +698,7 @@ impl eframe::App for Shell {
             v if v == id(ADD) => ADD,
             v if v == id(SETUP) => SETUP,
             v if v == id(NEWS) => NEWS,
+            v if v == id(FEEDBACK) => FEEDBACK,
             _ => return,
         };
         let hidden = win::window(title).is_none_or(|w| !win::is_visible(w));
@@ -700,6 +707,7 @@ impl eframe::App for Shell {
             ADD => g.s.add.hear(raw, hidden),
             SETUP => g.setup.hear(raw, hidden),
             NEWS => g.news.hear(raw, hidden),
+            FEEDBACK => g.feedback.hear(raw, hidden),
             _ => g.cards.hear(raw, hidden),
         }
         if title == SETUP && std::mem::take(&mut g.setup.let_go) {
@@ -768,7 +776,7 @@ impl Shell {
                 }
                 *frames += 1;
                 // Not in its place after so many frames: better there than not at all.
-                if win::put(hwnd, small::WIDTH, height, win::window(MAIN).filter(|_| [ADD, NEWS].contains(&title))) || *frames > 20 {
+                if win::put(hwnd, small::WIDTH, height, win::window(MAIN).filter(|_| [ADD, NEWS, FEEDBACK].contains(&title))) || *frames > 20 {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     if is_card && g.cards.is_progress() && g.s.settings.bring_to_front {
                         win::raise(hwnd);
@@ -828,6 +836,15 @@ fn draw_news(ui: &mut Ui, g: &mut Windows) -> bool {
     let open = small::news(ui, &mut g.news, &mut g.s);
     if !open {
         (g.news, g.s.updates.open) = (small::News::default(), false);
+    }
+    open
+}
+
+fn draw_feedback(ui: &mut Ui, g: &mut Windows) -> bool {
+    let open = small::feedback(ui, &mut g.feedback, &mut g.s);
+    if !open {
+        g.feedback = small::Feedback::default();
+        g.s.feedback.close();
     }
     open
 }

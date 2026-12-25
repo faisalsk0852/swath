@@ -1,10 +1,10 @@
-# Updates, feedback, open source
+# Updates
 
 Design approved on 2026-12-25.
 
 ## What the person sees
 
-- Settings gets a last page, "About": "Swath is up to date" with a green check mark, the version, and "Check for updates" as a quiet button, the same after an update beside "What's new". The green check mark stands for "up to date" and nothing else; round arrows while it checks or updates. Opening the page checks by itself when the last check is over an hour old. A switch "Check for updates by itself" (on, once a day), "Report a problem" and "Suggest an idea". No entry about open source or the code.
+- Settings gets a last page, "About": "Swath is up to date" with a green check mark, the version, and "Check for updates" as a quiet button, the same after an update beside "What's new". The green check mark stands for "up to date" and nothing else; round arrows while it checks or updates. Opening the page checks by itself when the last check is over an hour old. A switch "Check for updates by itself" (on, once a day), "Report a problem" and "Suggest an idea" (`FEEDBACK.md`). No entry about open source or the code.
 - A newer version: "Swath 0.2.0 is available", "What's new" and "Update now". In the main window a quiet line "Update available" stands above the speed box and opens the pop-up "What's new". No pop-up comes by itself.
 - "What's new": a pop-up with the text of the release (it comes along with the check), "Not now" and "Update now".
 - "Update now": the page "About" shows progress and Cancel, no pop-up. In the main window the line above the speed box says "Updating, 42%". Then Swath closes and opens again by itself on that page, which says "Swath is up to date" with a check mark, and running downloads go on. Nothing is installed without that click.
@@ -23,7 +23,7 @@ Design approved on 2026-12-25.
 - Replacing (`app/src/update.rs`): the zip is unpacked into `swath-update` inside Swath's own folder. The new `swath.exe` has to open its window there, unseen and with a data folder of its own, and to name the promised version (`--try`), so a program that does not run on this PC, or an old one that was signed long ago, never gets in. Then every part moves to `old<n>` and the new one to its place; when one does not move, all go back. The new Swath starts, waits until the old one has ended, opens on "About", goes on with the downloads that ran, and removes `old<n>` after 20 s. Until then the old one watches without a window: when the new one ends with an error within 15 s, it puts itself back, starts again, and "About" says so.
 - What stays: `update.json` in the data folder (last check, newest version, downloads to go on with).
 - The browser extension: the answer to its hello (at the start of the browser, and again after an hour) has the version of Swath. When that is newer than its own, it loads itself again, once for each version, so nobody has to press the arrow in `chrome://extensions`. Pages that are open then need to be loaded again for the video button. Firefox gets a new version of the add-on from its own signed file, by hand.
-- Feedback opens `https://github.com/<owner>/<name>/issues/new?...` in the browser, with the version of Swath and Windows filled in. The person sees and sends it. No links, file names or lists of downloads go along. The page in Swath has no note about the account or that it is public; the form at GitHub says so at its top.
+- Feedback: see `FEEDBACK.md`. Until its service has an address in the program, the buttons open the forms at GitHub in the browser, with the version of Swath and Windows filled in.
 
 ## Making a version
 

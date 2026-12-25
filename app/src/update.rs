@@ -39,7 +39,7 @@ fn test_value(name: &str) -> Option<String> {
 
 /// Where the newest version is described. None: nowhere.
 fn api() -> Option<String> {
-    let home = || (!HOME.is_empty() && !KEY.is_empty()).then(|| format!("https://api.github.com/repos/{HOME}/releases/latest"));
+    let home = || (!HOME.is_empty()).then(|| format!("https://api.github.com/repos/{HOME}/releases/latest"));
     let demo = || cfg!(feature = "demo").then(String::new);
     test_value("SWATH_UPDATE_API").or_else(home).or_else(demo)
 }
@@ -177,6 +177,11 @@ impl Updates {
         match news {
             News::Newest(Ok(r)) => {
                 (self.kept.checked, self.kept.newest, self.step) = (Some(now), Some(r), Step::Rest);
+                self.save();
+            }
+            // Nothing has been published yet, so nothing is newer.
+            News::Newest(Err(Why::NotFound)) => {
+                (self.kept.checked, self.step) = (Some(now), Step::Rest);
                 self.save();
             }
             News::Newest(Err(why)) => {
@@ -453,6 +458,10 @@ mod tests {
         u.by_hand = true;
         u.hear(News::Newest(Err(Why::Offline)), 60);
         assert!(matches!(&u.step, Step::NotChecked(w) if w.contains("offline")));
+        // No version has been published yet: that is no error, and nothing is newer.
+        let mut first = Updates { by_hand: true, file: dir.join("first.json"), step: Step::Checking, ..Updates::default() };
+        assert!(first.hear(News::Newest(Err(Why::NotFound)), 60).is_none());
+        assert!(first.step == Step::Rest && first.checked() == Some(60) && first.available().is_none() && first.has_home());
         assert!(u.hear(News::Failed(DAMAGED.into()), 60).is_none() && u.step == Step::NotInstalled(DAMAGED.into()));
         assert!(u.hear(News::Ready("x".into()), 60).is_some());
         // The next start: only another version is a fresh one.

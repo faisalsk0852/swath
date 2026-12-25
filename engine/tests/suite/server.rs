@@ -2,7 +2,7 @@
 //! Content is generated from a seed and the offset, so a file of any size costs nothing here.
 use std::{
     collections::{HashMap, VecDeque},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
     sync::{
         Arc, Mutex, OnceLock,
@@ -206,6 +206,7 @@ pub struct Req {
     pub range: Option<(u64, Option<u64>)>,
     pub headers: Vec<(String, String)>,
     pub line: String,
+    pub body: Vec<u8>,
     pub at: Instant,
 }
 
@@ -427,11 +428,13 @@ fn read_request(input: &mut BufReader<TcpStream>) -> Option<(String, Req)> {
     let headers: Vec<(String, String)> =
         lines[1..].iter().filter_map(|l| l.split_once(':')).map(|(n, v)| (n.into(), v.trim().into())).collect();
     let path = line.split(' ').nth(1)?.split('?').next()?.to_string();
-    let mut req = Req { n: 0, live: 0, range: None, headers, line, at: Instant::now() };
+    let mut req = Req { n: 0, live: 0, range: None, headers, line, body: vec![], at: Instant::now() };
     req.range = req.header("range").and_then(|r| {
         let (s, e) = r.strip_prefix("bytes=")?.split_once('-')?;
         Some((s.parse().ok()?, e.parse().ok()))
     });
+    req.body = vec![0; req.header("content-length").map_or(0, |n| n.parse().unwrap())];
+    input.read_exact(&mut req.body).ok()?;
     Some((path, req))
 }
 

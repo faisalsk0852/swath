@@ -1,5 +1,6 @@
 //! Content of the small windows. shell.rs opens and places them.
 use crate::{
+    feedback::{self, Step as Went, Topic},
     kit::{self, Font, Kind, icon, motion},
     main_window::way_on,
     shared::{Engine, Shared},
@@ -1071,6 +1072,180 @@ pub fn news(ui: &mut Ui, w: &mut News, s: &mut Shared) -> bool {
     open && closed.is_none()
 }
 
+/// The window for a problem or an idea. What is in it is in `Shared::feedback`.
+#[derive(Default)]
+pub struct Feedback {
+    guard: Guard,
+    /// It has had its first frame.
+    shown: bool,
+    /// It says thank you, since then.
+    thanks: Option<f64>,
+}
+
+impl Feedback {
+    pub fn hear(&mut self, input: &mut RawInput, hidden: bool) {
+        let deaf = self.guard.is_deaf(input.time.unwrap_or(0.0), hidden);
+        self.guard.hear(input, deaf, false, win::is_down);
+    }
+}
+
+/// False when it closes.
+pub fn feedback(ui: &mut Ui, w: &mut Feedback, s: &mut Shared) -> bool {
+    let now = ui.input(|i| i.time);
+    let text = UiId::unique("feedback");
+    s.feedback.follow();
+    if w.thanks.is_none() && matches!(s.feedback.step, Went::Sent(..)) {
+        w.thanks = Some(now);
+        w.guard.renew(now);
+        ui.memory_mut(|m| m.focused().into_iter().for_each(|f| m.surrender_focus(f)));
+    }
+    if !std::mem::replace(&mut w.shown, true) {
+        ui.memory_mut(|m| m.request_focus(text));
+    }
+    w.guard.wake(ui.ctx(), now);
+    let (enter, esc) = keys(ui);
+    let mut open = !esc && !ui.input(|i| i.viewport().close_requested());
+    let from = if s.feedback.topic == Topic::Idea { "Suggest an idea" } else { "Report a problem" };
+    let drawn = kit::progress(ui.ctx(), w.guard.comes() + 0.1, 0.3);
+    let closed = w.guard.window(ui, from, &[], "Close", |ui| {
+        open &= match s.feedback.step.clone() {
+            Went::Sent(number, url) => !thank_you(ui, number, &url, s.feedback.topic, drawn) && !enter,
+            _ => write(ui, text, s),
+        };
+    });
+    open && closed.is_none()
+}
+
+/// False: Cancel was pressed while nothing was on its way.
+fn write(ui: &mut Ui, id: UiId, s: &mut Shared) -> bool {
+    let c = kit::colors(ui.ctx());
+    let f = &mut s.feedback;
+    let sending = f.step == Went::Sending;
+    ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
+    kit::text(ui, if f.topic == Topic::Idea { "What do you miss?" } else { "What went wrong?" }, Font::Title, c.text);
+    ui.add_enabled_ui(!sending, |ui| text_box(ui, id, &mut f.text));
+
+    let images: Vec<_> = ui.input(|i| i.events.iter().filter_map(|e| if let Event::PasteImage(p) = e { Some(p.clone()) } else { None }).collect());
+    images.iter().for_each(|p| f.paste(p, win::local_time(now()).1));
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let mut out = None;
+        for (i, a) in f.files.iter().enumerate() {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+            let (row, end) = rect.split_left_right_at_x(rect.right() - 40.0);
+            let (about, color) = a.wrong.as_ref().map_or((words::size(a.size), c.text_2), |w| (w.clone(), c.failed));
+            let symbol = if a.video { icon::VIDEO } else { icon::IMAGE };
+            file_in(&mut ui.new_child(UiBuilder::new().id_salt(("file", i)).max_rect(row)), &a.name, &about, symbol, color);
+            if !sending {
+                let end = Rect::from_center_size(end.center() + vec2(4.0, 0.0), Vec2::splat(32.0));
+                let mut end = ui.new_child(UiBuilder::new().id_salt(("take out", i)).max_rect(end));
+                out = kit::icon_button(&mut end, icon::CLOSE, &format!("Take out {}", a.name)).clicked().then_some(i).or(out);
+            }
+        }
+        out.map(|i| f.files.remove(i));
+        if f.has_room() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let label = if f.files.is_empty() { "Add a picture or video" } else { "Add another" };
+                let size = vec2(button_width(ui, label) + 20.0, 36.0);
+                if kit::button_with(ui, icon::ATTACH, label, Kind::Tone, Font::BodyStrong, size).clicked()
+                    && let Some(p) = win::pick_file("Pictures and videos", &feedback::endings())
+                {
+                    f.add(&p);
+                }
+                if f.files.is_empty() {
+                    kit::text(ui, "Or press Ctrl+V", Font::Caption, c.text_2);
+                }
+            });
+        }
+    });
+
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        match &f.step {
+            Went::Sending => {
+                let (done, all) = f.progress();
+                if all > 0 {
+                    let share = kit::glide(ui.ctx(), id.with("share"), done as f32 / all as f32, 0.4);
+                    kit::parts_bar(ui, ui.available_width(), 6.0, &[(1.0, share)], c.moss);
+                    ui.add_space(4.0);
+                }
+                let how = if all > 0 && done < all { format!("Sending, {}", words::progress(done, Some(all))) } else { "Sending".into() };
+                kit::text(ui, &how, Font::Caption, c.text_2);
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+            Went::Failed(why) => _ = kit::text(ui, why, Font::Caption, c.failed),
+            _ => {
+                kit::text(ui, "Your words are public on GitHub. Your files are not.", Font::Caption, c.text_2);
+                kit::text(ui, "Swath adds its version and that of Windows, nothing else.", Font::Caption, c.text_2);
+            }
+        }
+    });
+    let label = if matches!(f.step, Went::Failed(_)) { "Try again" } else { "Send" };
+    let [cancel, go] = buttons(ui, "Cancel", [label], [f.is_ready()], Kind::Main);
+    if go.clicked() {
+        f.send(&s.engine, ui.ctx());
+    }
+    if cancel.clicked() && sending {
+        f.cancel();
+        return true;
+    }
+    !cancel.clicked()
+}
+
+/// Several lines, and Enter begins a new one.
+fn text_box(ui: &mut Ui, id: UiId, text: &mut String) {
+    let c = kit::colors(ui.ctx());
+    let (rect, back) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::CLICK);
+    if back.on_hover_cursor(CursorIcon::Text).clicked() {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    ui.painter().rect_filled(rect, 8.0, c.canvas_tone);
+    let mut inside = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 10.0))));
+    let r = ScrollArea::vertical().auto_shrink(false).min_scrolled_height(76.0).show(&mut inside, |ui| {
+        let edit = TextEdit::multiline(text)
+            .id(id)
+            .frame(Frame::NONE)
+            .font(Font::Body.id())
+            .text_color(c.text)
+            .hint_text(RichText::new("Write it in your own words.").font(Font::Body.id()).color(c.text_2))
+            .char_limit(feedback::LETTERS)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY);
+        ui.add(edit).accessible_name("Your words")
+    });
+    if r.inner.has_focus() {
+        ui.painter().rect_stroke(rect, 8.0, Stroke::new(2.0, c.text), StrokeKind::Inside);
+    }
+}
+
+/// True when Done was pressed.
+fn thank_you(ui: &mut Ui, number: u64, url: &str, topic: Topic, drawn: f32) -> bool {
+    let c = kit::colors(ui.ctx());
+    ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+    ui.vertical_centered(|ui| {
+        ui.add_space(12.0);
+        let (circle, r) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+        r.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Sent"));
+        check(ui, circle, drawn);
+        ui.add_space(8.0);
+        kit::text(ui, "Thank you", Font::Title, c.text);
+        ui.add_space(8.0);
+        let (list, end) = if topic == Topic::Idea { ("ideas", "when it is done") } else { ("problems", "when it is fixed") };
+        kit::text(ui, &format!("Number {number} on the list of {list}."), Font::Caption, c.text_2);
+        kit::text(ui, &format!("You can see there {end}."), Font::Caption, c.text_2);
+        ui.add_space(24.0);
+    });
+    ui.horizontal(|ui| {
+        let [see, done] = at_right(ui, [("See it on GitHub", Kind::Tone, true), ("Done", Kind::Main, true)]);
+        if see.clicked() {
+            win::browse(url);
+        }
+        done.clicked()
+    })
+    .inner
+}
+
 /// The steps that no program can do for the person, and then the news that it worked.
 pub fn setup(ui: &mut Ui, w: &mut Setup, s: &mut Shared) -> bool {
     let Some(x) = &mut s.setup else { return false };
@@ -1861,7 +2036,7 @@ mod tests {
             let (snapshot, settings) = (engine.snapshot(), engine.settings());
             let ctx = Context::default();
             kit::install(&ctx);
-            let s = Shared { engine, snapshot, settings, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, refused: Default::default(), updates: Default::default() };
+            let s = Shared { engine, snapshot, settings, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, refused: Default::default(), updates: Default::default(), feedback: Default::default() };
             Self { ctx, s, cards: Cards::default(), time: None, places: Default::default(), dir }
         }
 
@@ -2852,6 +3027,64 @@ mod tests {
         show(&mut b, 6.0, vec![key(Key::Enter, false)]);
         let said = show(&mut b, 7.0, vec![]).0;
         assert!(said.contains("Done") && !said.contains("Update now"), "{said}");
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn feedback_goes_out_or_stays_in_the_window() {
+        let mut b = Bench::new("feedback");
+        let mut w = Feedback::default();
+        let mut at = 0.0;
+        let mut show = |b: &mut Bench, e: Vec<Event>| {
+            at += 1.0;
+            b.time = Some(at);
+            b.show(e, |ui, b| feedback(ui, &mut w, &mut b.s))
+        };
+        b.s.feedback.start(Topic::Idea);
+        let both = |b: &mut Bench, show: &mut dyn FnMut(&mut Bench, Vec<Event>) -> (String, bool), e| {
+            show(b, e);
+            show(b, vec![])
+        };
+        let (said, open) = both(&mut b, &mut show, vec![]);
+        let all = ["Suggest an idea", "What do you miss?", "Write it in your own words.", "Add a picture or video", "Or press Ctrl+V", "Your words are public on GitHub. Your files are not.", "Cancel", "Send"];
+        assert!(open && all.iter().all(|t| said.contains(t)), "{said}");
+        // Nothing to send yet. The text box has the keyboard from the start, and Enter is a new line there.
+        let click = |p: eframe::egui::Pos2| {
+            let button = |pressed| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            vec![Event::PointerMoved(p), button(true), button(false)]
+        };
+        let send = b.places["Send"];
+        both(&mut b, &mut show, click(send));
+        assert!(b.s.feedback.step == Went::Writing);
+        b.ctx.memory_mut(|m| m.request_focus(UiId::unique("feedback")));
+        both(&mut b, &mut show, vec![Event::Text("A clock".into()), key(Key::Enter, true), key(Key::Enter, false), Event::Text("please".into())]);
+        assert_eq!(b.s.feedback.text, "A clock\nplease");
+        // A screenshot comes with Ctrl+V and goes again.
+        let (said, _) = both(&mut b, &mut show, vec![Event::PasteImage(ColorImage::filled([4, 4], Color32::RED).into())]);
+        assert!(said.contains("Screenshot ") && said.contains("Add another") && !said.contains("Ctrl+V"), "{said}");
+        b.s.feedback.files.clear();
+        // The demo has no internet.
+        both(&mut b, &mut show, vec![]);
+        let send = b.places["Send"];
+        show(&mut b, click(send));
+        let failed = (0..300).any(|_| {
+            std::thread::sleep(Duration::from_millis(2));
+            show(&mut b, vec![]).0.contains("Could not send it. You're offline. Your text stays here.")
+        });
+        let (said, open) = show(&mut b, vec![]);
+        assert!(failed && open && said.contains("Try again") && said.contains("please"), "{said}");
+        // On its way: Cancel brings the form back and does not close it.
+        b.s.feedback.pretend(&[("a.mp4", 18_000_000)], Went::Sending, 7_700_000);
+        let (said, _) = both(&mut b, &mut show, vec![]);
+        assert!(said.contains("Sending, 7.7 of 18 MB") && !said.contains("Add another"), "{said}");
+        let cancel = b.places["Cancel"];
+        assert!(show(&mut b, click(cancel)).1 && b.s.feedback.step == Went::Writing && b.s.feedback.text.contains("clock"));
+        b.s.feedback.pretend(&[], Went::Sent(12, String::new()), 0);
+        // The form fades out first.
+        (0..10).for_each(|_| _ = show(&mut b, vec![]));
+        let (said, _) = show(&mut b, vec![]);
+        assert!(["Thank you", "Number 12 on the list of ideas.", "You can see there when it is done.", "See it on GitHub"].iter().all(|t| said.contains(t)), "{said}");
+        assert!(!show(&mut b, vec![key(Key::Enter, true)]).1);
     }
 
     #[test]

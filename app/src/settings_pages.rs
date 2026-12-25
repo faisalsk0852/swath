@@ -1,5 +1,6 @@
 //! The settings pages, drawn inside the canvas. The left bar belongs to main_window.rs.
 use crate::{
+    feedback::{self, Topic},
     kit::{self, Font, Kind, icon, motion},
     shared::{Browsers, Link, Setup, Shared, is_connected},
     small_windows::{check, sent_host},
@@ -731,19 +732,17 @@ fn about(ui: &mut Ui, set: &mut Settings, s: &mut Shared) {
         switch(ui, "Check for updates by itself", about, &mut set.check_updates);
     });
     kit::card(ui, |ui| {
-        let mut form = |title: &str, about: &str, label: &str, kind: &str| {
-            let url = update::form(kind);
-            let about = if url.is_some() { about } else { "Opens a form at GitHub, as soon as Swath is there." };
-            kit::setting(ui, title, about, |ui| {
-                let r = ui.add_enabled_ui(url.is_some(), |ui| kit::button(ui, label, Kind::Tone, true)).inner;
-                if let Some(url) = url.filter(|_| r.clicked()) {
-                    win::browse(&url);
-                }
+        let here = feedback::is_open_to_all();
+        let mut form = |title: &str, about: &str, label: &str, topic: Topic, kind: &str| {
+            let about = if here { about } else { "Opens a form at GitHub, which needs an account there." };
+            kit::setting(ui, title, about, |ui| match kit::button(ui, label, Kind::Tone, true).clicked() {
+                true if here => s.feedback.start(topic),
+                true => _ = update::form(kind).map(|url| win::browse(&url)),
+                false => {}
             });
         };
-        let about = "Opens a form at GitHub with your Swath and Windows version filled in. You send it yourself.";
-        form("Something does not work", about, "Report a problem", "problem");
-        form("An idea for Swath", "Say what you miss, or support an idea that is there already.", "Suggest an idea", "idea");
+        form("Something does not work", "Write what happened and press Send. No account needed.", "Report a problem", Topic::Problem, "problem");
+        form("An idea for Swath", "Say what you miss. No account needed.", "Suggest an idea", Topic::Idea, "idea");
     });
 }
 

@@ -43,6 +43,9 @@ impl Engine {
     pub fn get(&self, _: &str, _: usize, _: impl FnMut(u64) -> bool) -> Result<Vec<u8>, Why> {
         Err(Why::Offline)
     }
+    pub fn post(&self, _: &str, _: &str, _: Vec<u8>, _: impl Fn() -> bool) -> Result<(u16, Vec<u8>), Why> {
+        Err(Why::Offline)
+    }
     pub fn start(_: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Engine> {
         let mut s = Settings::default();
         s.skip_sites = vec!["example.com".into(), "mail.example.org".into()];
@@ -336,7 +339,7 @@ pub fn run() -> eframe::Result {
     use crate::{kit, main_window::MainWindow, settings_pages::Page, shared::{Setup, Shared}, small_windows as small};
     use eframe::egui::{Theme, ThemePreference, Ui, ViewportBuilder};
 
-    struct Demo(Shared, MainWindow, small::Cards, small::Setup, String, small::News);
+    struct Demo(Shared, MainWindow, small::Cards, small::Setup, String, small::News, small::Feedback);
     impl eframe::App for Demo {
         fn raw_input_hook(&mut self, ctx: &eframe::egui::Context, input: &mut eframe::egui::RawInput) {
             // The real pointer may rest on the window; a picture must not depend on it.
@@ -353,7 +356,7 @@ pub fn run() -> eframe::Result {
 
         fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
             shot(ui.ctx());
-            let Demo(s, main, cards, setup, screen, _) = self;
+            let Demo(s, main, cards, setup, screen, ..) = self;
             s.snapshot = s.engine.snapshot();
             // As the shell does.
             let refused = s.engine.refused();
@@ -371,6 +374,7 @@ pub fn run() -> eframe::Result {
                 _ if s.setup.is_some() && is_setup(screen) => _ = small::setup(ui, setup, s),
                 "add" => _ = small::add_link(ui, s),
                 "news" => _ = small::news(ui, &mut self.5, s),
+                _ if screen.starts_with("feedback") => _ = small::feedback(ui, &mut self.6, s),
                 _ => main.show(ui, s),
             }
         }
@@ -380,14 +384,14 @@ pub fn run() -> eframe::Result {
     fn is_setup(screen: &str) -> bool {
         ["setup-chrome", "setup-edge", "setup-firefox", "connected"].contains(&screen)
     }
-    let is_small = is_setup(&screen) || ["capture", "video", "progress", "finished", "add", "news"].contains(&screen.as_str());
+    let is_small = is_setup(&screen) || ["capture", "video", "progress", "finished", "add", "news"].contains(&screen.as_str()) || screen.starts_with("feedback");
     let main = MainWindow {
         settings: Page::ALL.iter().find(|p| p.1.to_lowercase() == screen.split("-").next().unwrap_or("").replace("away", "folders").replace("connect", "browsers").replace("gone", "browsers")).map(|p| p.0),
         limit_open: screen == "limit",
         ..Default::default()
     };
     let engine = Engine::start(PathBuf::new(), || {}).expect("demo engine");
-    let mut s = Shared { snapshot: engine.snapshot(), settings: engine.settings(), engine, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, refused: Default::default(), updates: Default::default() };
+    let mut s = Shared { snapshot: engine.snapshot(), settings: engine.settings(), engine, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, refused: Default::default(), updates: Default::default(), feedback: Default::default() };
     let dark = std::env::var("SWATH_THEME").is_ok_and(|t| t == "dark");
     s.change(|set| set.theme = if dark { swath_core::Theme::Dark } else { swath_core::Theme::Light });
     let mut cards = small::Cards::default();
@@ -419,6 +423,21 @@ pub fn run() -> eframe::Result {
             _ => Step::Rest,
         };
     }
+    if screen.starts_with("feedback") {
+        use crate::feedback::{Step, Topic};
+        s.feedback.start(if screen == "feedback-idea" { Topic::Idea } else { Topic::Problem });
+        if screen != "feedback-idea" {
+            s.feedback.text = "I clicked a download in Chrome, and the pop-up did not open. It happens on every second click.".into();
+        }
+        let both = [("Screenshot 14.21.png", 340_000), ("recording.mp4", 18_000_000)];
+        match screen.as_str() {
+            "feedback" => s.feedback.pretend(&both, Step::Writing, 0),
+            "feedback-sending" => s.feedback.pretend(&both, Step::Sending, 7_700_000),
+            "feedback-sent" => s.feedback.pretend(&[], Step::Sent(12, String::new()), 0),
+            "feedback-wrong" => s.feedback.pretend(&[("long-recording.mp4", 61_000_000)], Step::Failed("Could not send it. You're offline. Your text and files stay here.".into()), 0),
+            _ => {}
+        }
+    }
     if screen == "away" {
         // A network share that never answers; the address is reserved for examples.
         s.change(|set| set.base_dir = r"\\192.0.2.1\Downloads".into());
@@ -437,7 +456,7 @@ pub fn run() -> eframe::Result {
         Box::new(move |cc| {
             kit::install(&cc.egui_ctx);
             cc.egui_ctx.set_theme(ThemePreference::from(if dark { Theme::Dark } else { Theme::Light }));
-            Ok(Box::new(Demo(s, main, cards, small::Setup::default(), screen, small::News::default())))
+            Ok(Box::new(Demo(s, main, cards, small::Setup::default(), screen, small::News::default(), small::Feedback::default())))
         }),
     )
 }

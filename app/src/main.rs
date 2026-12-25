@@ -4,6 +4,7 @@
 mod copied;
 #[cfg(feature = "demo")]
 mod demo;
+mod feedback;
 mod kit;
 mod main_window;
 #[cfg(not(feature = "demo"))]

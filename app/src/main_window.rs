@@ -1877,7 +1877,7 @@ mod tests {
                 ctx.all_styles_mut(|s| s.animation_time = 0.0);
             }
             let (snapshot, settings) = (engine.snapshot(), engine.settings());
-            let s = Shared { engine, snapshot, settings, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, refused: Default::default(), updates: Default::default() };
+            let s = Shared { engine, snapshot, settings, adding: false, add: Default::default(), new_link: None, copied: Default::default(), setup: None, started: None, refused: Default::default(), updates: Default::default(), feedback: Default::default() };
             let mut b = Self { ctx, s, main: MainWindow::default(), list, front: false, size: vec2(960.0, 620.0), places: HashMap::new(), frame: 0, dir };
             b.main.browsers.ask = |_| Link::Never;
             b.main.browsers.has = |_| true;
@@ -2154,6 +2154,20 @@ mod tests {
         assert!(b.main.settings == Some(Page::About) && said(&b.rest(), "Getting Swath 9.2.0. 5.0 of 12 MB."));
         b.s.updates.step = Step::NotInstalled("The file arrived damaged.".into());
         assert!(said(&b.rest(), &format!("The update did not work. The file arrived damaged. You still have Swath {VERSION}, and nothing is lost.")));
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn feedback_begins_on_the_page_about() {
+        use crate::feedback::Topic;
+        let mut b = Bench::new("feedback-page", some(), true);
+        b.main.settings = Some(Page::About);
+        assert!(said(&b.rest(), "Write what happened and press Send. No account needed."));
+        b.press("Suggest an idea");
+        assert!(b.s.feedback.open && b.s.feedback.topic == Topic::Idea);
+        b.s.feedback.close();
+        b.press("Report a problem");
+        assert!(b.s.feedback.open && b.s.feedback.topic == Topic::Problem);
     }
 
     #[cfg(feature = "demo")]

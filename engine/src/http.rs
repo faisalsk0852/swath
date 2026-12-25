@@ -267,6 +267,14 @@ impl Http {
         Err(Fault::Fatal(Why::Other("The link leads in circles.".into())))
     }
 
+    /// One POST, with any status as the answer. When it fails, the server may have got it all the same.
+    pub async fn post(&self, url: &Url, kind: &str, body: Vec<u8>) -> Result<Response, Fault> {
+        let ask = self.0.post(url.clone()).headers(Who::default().headers(url)).header(header::CONTENT_TYPE, kind);
+        // Closed after use, so the next one gets a new connection: the server may be closing a used one just
+        // now, and then nobody knows whether this may be sent again.
+        ask.header(header::CONNECTION, "close").body(body).send().await.map_err(|e| fault(&e, url))
+    }
+
     /// The first request for a file: all of it, to see its size and whether parts work.
     /// `whole`: parts are known not to work.
     pub async fn probe(&self, url: &Url, who: &Who, given_name: Option<&str>, whole: bool) -> Result<Probe, Fault> {

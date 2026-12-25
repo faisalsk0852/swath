@@ -3736,6 +3736,7 @@ version = "0.1.3"
 dependencies = [
  "accesskit_windows",
  "eframe",
+ "png",
  "serde",
  "serde_json",
  "swath-core",

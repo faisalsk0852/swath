@@ -12,7 +12,7 @@ use std::{
 pub use swath_engine::Engine;
 #[cfg(not(feature = "demo"))]
 pub use swath_link::state::Link;
-use crate::{copied::Copied, update::Updates, win, small_windows::AddLink, words};
+use crate::{copied::Copied, feedback::Feedback, update::Updates, win, small_windows::AddLink, words};
 use swath_core::{Command, Id, Settings, Snapshot, State, Why};
 
 pub struct Shared {
@@ -33,6 +33,7 @@ pub struct Shared {
     pub setup: Option<Setup>,
     pub refused: Refused,
     pub updates: Updates,
+    pub feedback: Feedback,
 }
 
 /// A browser that the person is connecting. Comes from `win::browser_setup`.

@@ -167,7 +167,8 @@ fn own_limit_of_one_download() {
     let got = (trace[13].1 - trace[3].1) as f64 / (trace[13].3 - trace[3].3).as_secs_f64();
     println!("own limit 2 MB/s: {:.2} MB/s", got / 1e6);
     assert!((1.89e6..2.11e6).contains(&got), "{got:.0} bytes a second: {trace:?}\n{:#?}", s.hits("/f.bin"));
-    assert!(trace[13].0 - trace[13].1 < 8 * MB, "{trace:?}");
+    // For each connection it holds up to 4 MB. Without the limit it would be the whole file by now.
+    assert!(trace[13].0 - trace[13].1 < 4 * MB * trace[13].2 as u64, "{trace:?}");
     // Off again: the rest comes at full speed.
     rig.send(Command::SetLimit { id, mbps: None });
     rig.finish(id, 10.0, &f);

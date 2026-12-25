@@ -52,7 +52,13 @@ fn corrects_the_name_that_the_extension_gives() {
     fs::create_dir_all(&dir).unwrap();
     let host = dir.join(format!("swath-host{EXE_SUFFIX}"));
     fs::copy(HOST, &host).unwrap();
-    let mut app = Command::new(example("fake-app")).env("SWATH_PIPE", &pipe).stdout(Stdio::piped()).spawn().unwrap();
+    // On the Mac the way between them is a file in the data folder.
+    let mut app = Command::new(example("fake-app"))
+        .env("SWATH_PIPE", &pipe)
+        .env("SWATH_DATA_DIR", dir.join("data"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let send = |browser: &str, through: &[&str], json: &str| {
         let exe = dir.join(browser);
         if !exe.exists() {

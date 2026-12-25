@@ -983,12 +983,15 @@ impl eframe::App for Shell {
             ctx.request_repaint();
         }
         let (setup, news, feedback) = (g.s.setup.is_some(), g.s.updates.open, g.s.feedback.open);
+        // The page of a video comes from a click in the browser, like a pop-up, and stays above it. On a Mac an ordinary
+        // window also takes the person away from a program that fills the screen.
+        let from_browser = g.s.add.alone;
         drop(lock);
         if cards {
             self.small(&ctx, CARDS, 262.0, on_top, draw_cards);
         }
         if add {
-            self.small(&ctx, ADD, 206.0, false, draw_add);
+            self.small(&ctx, ADD, 206.0, from_browser, draw_add);
         }
         if setup {
             self.small(&ctx, SETUP, 399.0, true, draw_setup);

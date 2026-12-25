@@ -3197,7 +3197,8 @@ mod tests {
             b.s.add = AddLink { open: true, ..Default::default() };
             if alone { b.s.add = AddLink::page("https://vimeo.com/76979871".into(), 1) } else { b.s.add.paste("https://vimeo.com/76979871") }
             let (said, _) = add_until(&mut b, "This page needs a helper");
-            has(&said, &["yt-dlp finds the video. Free, 24 MB, from GitHub.", "Cancel", "Get it"], &["Download", "Later"]);
+            let mb = kit::either(24, 38);
+            has(&said, &[&format!("yt-dlp finds the video. Free, {mb} MB, from GitHub."), "Cancel", "Get it"], &["Download", "Later"]);
             assert_eq!(said.contains("from vimeo.com"), alone);
             assert_eq!(said.contains("Paste several links"), !alone);
             // Meant for "Download", which was there a moment ago.
@@ -3206,7 +3207,7 @@ mod tests {
             has(&said, &["Get it"], &[]);
             enter(&mut b, 1.0);
             let (said, _) = add_until(&mut b, "Getting yt-dlp");
-            has(&said, &["9 of 24 MB", "Cancel"], &["Get it", "Download", "Later"]);
+            has(&said, &[&format!("9 of {mb} MB"), "Cancel"], &["Get it", "Download", "Later"]);
             b.s.engine.page_is("looking");
             let (said, _) = add_until(&mut b, "Looking for the video");
             has(&said, &["This takes a few seconds.", "Cancel"], &["Later", "Get it"]);

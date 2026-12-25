@@ -582,8 +582,28 @@ pub fn say(text: &str) {
     alert.runModal();
 }
 
+thread_local! {
+    /// The program that Swath came in front of.
+    static BEFORE: RefCell<Option<Retained<NSRunningApplication>>> = const { RefCell::new(None) };
+}
+
+/// Gives the keyboard back to that program. False: there is none any more.
+fn step_back() -> bool {
+    let Some(other) = BEFORE.take().filter(|o| !o.isTerminated()) else { return false };
+    // Since macOS 14 the one in front has to say who comes next.
+    if other.respondsToSelector(sel!(activateFromApplication:options:)) {
+        other.activateFromApplication_options(&NSRunningApplication::currentApplication(), NSApplicationActivationOptions::empty())
+    } else {
+        other.activateWithOptions(NSApplicationActivationOptions::empty())
+    }
+}
+
 /// macOS 14 has a new way for this, which waits for the program in front to let go.
 fn come_forward(app: &NSApplication) {
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+    if let Some(other) = front.filter(|f| **f != *NSRunningApplication::currentApplication()) {
+        BEFORE.set(Some(other));
+    }
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
 }
@@ -1050,7 +1070,9 @@ pub fn leave_dock() -> bool {
 pub fn come_back(small: bool, main: HWND, open: bool) -> bool {
     let Some(app) = app().filter(|_| AWAY.get() && !small) else { return AWAY.get() };
     if open && app.isActive() && !ns(main).is_some_and(|w| w.isOnActiveSpace()) {
-        app.deactivate();
+        if !step_back() {
+            app.deactivate();
+        }
         return true;
     }
     AWAY.set(false);

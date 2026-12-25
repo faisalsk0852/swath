@@ -30,17 +30,17 @@ jobs:
         with:
           persist-credentials: false
       # Each one runs even when the one before has failed.
-      - run: cargo test --locked -p swath-core
+      - run: bash tools/mac/tell.sh cargo test --locked -p swath-core
       - if: ${{ !cancelled() }}
-        run: cargo test --locked -p swath-media
+        run: bash tools/mac/tell.sh cargo test --locked -p swath-media
       - if: ${{ !cancelled() }}
-        run: cargo test --locked -p swath-link
+        run: bash tools/mac/tell.sh cargo test --locked -p swath-link
       - if: ${{ !cancelled() }}
-        run: cargo test --locked -p swath-engine -- --test-threads 6
+        run: bash tools/mac/tell.sh cargo test --locked -p swath-engine -- --test-threads 6
       - if: ${{ !cancelled() }}
-        run: cargo test --locked -p swath
+        run: bash tools/mac/tell.sh cargo test --locked -p swath
       - if: ${{ !cancelled() }}
-        run: cargo test --locked -p swath --no-default-features --features demo
+        run: bash tools/mac/tell.sh cargo test --locked -p swath --no-default-features --features demo
 
   app:
     name: App and pictures
@@ -50,8 +50,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: bash tools/mac/bundle.sh
-      - run: bash tools/mac/dmg.sh
+      - run: bash tools/mac/tell.sh bash tools/mac/bundle.sh
+      - run: bash tools/mac/tell.sh bash tools/mac/dmg.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -61,10 +61,10 @@ jobs:
             dist/Swath-*.dmg
           if-no-files-found: error
       - if: ${{ !cancelled() }}
-        run: bash tools/mac/install.test.sh
+        run: bash tools/mac/tell.sh bash tools/mac/install.test.sh
       - name: Start the app
         if: ${{ !cancelled() }}
-        run: mkdir -p pictures && bash tools/mac/try.sh dist/Swath.app pictures/real-window.png
+        run: mkdir -p pictures && bash tools/mac/tell.sh bash tools/mac/try.sh dist/Swath.app pictures/real-window.png
       - name: Open the dmg
         if: ${{ !cancelled() }}
         run: |
@@ -77,7 +77,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           mkdir -p pictures
-          cargo build --locked -p swath --no-default-features --features demo
+          bash tools/mac/tell.sh cargo build --locked -p swath --no-default-features --features demo
           missing=0
           for theme in light dark; do
             for screen in main empty names once parts many limit general speed downloads folders browsers capture video progress finished add setup-chrome setup-edge setup-firefox connected about update news feedback feedback-idea; do
@@ -115,7 +115,7 @@ jobs:
       - run: |
           ditto -x -k got/Swath-*-mac.zip got
           codesign --verify --deep --strict --verbose=2 got/Swath.app
-          bash tools/mac/try.sh got/Swath.app window.png
+          bash tools/mac/tell.sh bash tools/mac/try.sh got/Swath.app window.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

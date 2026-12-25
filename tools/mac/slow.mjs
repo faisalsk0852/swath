@@ -1,8 +1,9 @@
-// A server with one file that comes slowly: node slow.mjs <file for the port>
+// A server with one file that comes slowly, under any name but "nothing": node slow.mjs <file for the port>
 import http from 'node:http';
 import fs from 'node:fs';
 const size = 400e6, block = Buffer.alloc(16384, 7);
 const server = http.createServer((q, r) => {
+  if (q.url.includes('nothing')) return r.writeHead(404).end();
   const m = /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? '');
   const from = m ? +m[1] : 0, to = m?.[2] ? Math.min(+m[2], size - 1) : size - 1;
   r.writeHead(m ? 206 : 200, { 'Content-Type': 'application/zip', 'Content-Length': to - from + 1, 'Accept-Ranges': 'bytes', ETag: '"1"', ...(m && { 'Content-Range': `bytes ${from}-${to}/${size}` }) });

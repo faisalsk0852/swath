@@ -83,7 +83,7 @@ jobs:
           bash tools/mac/tell.sh cargo build --locked -p swath --no-default-features --features demo
           missing=0
           for theme in light dark; do
-            for screen in main empty names once parts many limit general speed downloads folders browsers capture video progress finished add setup-chrome setup-edge setup-firefox connected about update news feedback feedback-idea; do
+            for screen in main empty names once parts many limit general speed downloads folders browsers capture video progress finished add setup-chrome setup-edge setup-firefox connected about update news feedback feedback-idea add-helper page-helper browsers-many; do
               shot="$RUNNER_TEMP/$screen-$theme.bmp"
               SWATH_DEMO=$screen SWATH_THEME=$theme SWATH_SHOT=$shot perl -e 'alarm 30; exec @ARGV' target/debug/swath-demo || true
               [ -s "$shot" ] && sips -s format png "$shot" --out "pictures/$screen-$theme.png" >/dev/null || { echo "::error::No picture of $screen, $theme"; missing=1; }

@@ -457,10 +457,10 @@ pub fn fault(e: &reqwest::Error, url: &Url) -> Fault {
         Some(os::REFUSED) => Fault::Refused,
         _ if os::no_host(e, code) => broken(Fault::NoHost, url),
         _ if e.is_connect() && insecure => {
-            Fault::Fatal(Why::Other("The certificate of this server is not valid, so Swath does not trust it.".into()))
+            Fault::Fatal(Why::Other("The server's certificate is not valid.".into()))
         }
         _ if e.is_connect() && old => {
-            Fault::Fatal(Why::Other("This server wants a newer kind of secure connection (TLS 1.3) than Swath has on a Mac.".into()))
+            Fault::Fatal(Why::Other("The server needs TLS 1.3. Swath has no TLS 1.3 on a Mac.".into()))
         }
         _ if e.is_builder() => Fault::Fatal(Why::BadLink),
         _ => broken(Fault::Dropped, url),

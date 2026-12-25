@@ -43,16 +43,17 @@ start() {
   sleep 7
 }
 
-# offer <name>: as a browser does it
+# offer <name> [page]: as a browser does it. With a page it is a video that is not there, so Swath asks about the page.
 offer() {
   node -e '
-    const b = Buffer.from(JSON.stringify({ Offer: { url: process.argv[1], browser: "chrome" } })), l = Buffer.alloc(4);
+    const [url, referrer] = process.argv.slice(1), Offer = { url, browser: "chrome", ...(referrer && { referrer, video: true }) };
+    const b = Buffer.from(JSON.stringify({ Offer })), l = Buffer.alloc(4);
     l.writeUInt32LE(b.length);
-    process.stdout.write(Buffer.concat([l, b]));' "$link/$1" | perl -e 'alarm 10; exec @ARGV' "$exe/swath-host" | tail -c +5
+    process.stdout.write(Buffer.concat([l, b]));' "$link/$@" | perl -e 'alarm 10; exec @ARGV' "$exe/swath-host" | tail -c +5
   echo
 }
 
-# comes <name> <what is in front> [arguments]
+# comes <name> <what is in front> [arguments]. With `page` set it is the window for the page of a video.
 comes() {
   start '{"base_dir":"FILES","notify_finished":false}' "${@:3}"
   case $2 in
@@ -61,7 +62,7 @@ comes() {
   esac
   local before after left
   before=$("$work/look" windows "$pid" | tr '\n' ';')
-  offer "$RANDOM.zip"
+  if [ -n "${page:-}" ]; then offer nothing.mp4 "$page"; else offer "$RANDOM.zip"; fi
   sleep 4
   after=$("$work/look" windows "$pid" | tr '\n' ';')
   screencapture -x "$to/$1.png"
@@ -103,6 +104,7 @@ flickers buttons
 
 comes beside-full full
 comes beside-full-menu-bar full --background
+page=https://example.org/watch/1 comes page-beside-full full
 
 made=$(go 2 new)
 note "Second desktop: $made"

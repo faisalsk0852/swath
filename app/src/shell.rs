@@ -259,6 +259,8 @@ struct Windows {
     /// Bring the pop-up or the add-link window to the front once it is on the screen.
     front_cards: bool,
     front_add: bool,
+    /// Close the add-link window and open it again at once. `Cards::anew` is the same for the pop-up.
+    add_anew: bool,
     /// For each window of `SMALL`: the handle, and how many frames were drawn unseen.
     seen: [(isize, u32); 5],
     /// Clicks go through the pop-up to the window below.
@@ -312,8 +314,8 @@ struct Mac {
     unseen: usize,
     /// Keys that the entries of a menu stand for, each with its window.
     typed: Vec<(ViewportId, Input)>,
-    /// The pop-up, and since when it is open.
-    popup: Option<(win::HWND, Instant)>,
+    /// The pop-up and the add-link window, and since when each is open.
+    popups: [Option<(win::HWND, Instant)>; 2],
 }
 
 struct Tray {
@@ -466,7 +468,7 @@ impl Shell {
         }
         let setup = small::Setup::default();
         let (news, feedback) = (small::News::default(), small::Feedback::default());
-        let w = Windows { s, main, cards, setup, news, feedback, front_cards: false, front_add: false, seen: [(0, 0); 5], through: false, by_itself: None };
+        let w = Windows { s, main, cards, setup, news, feedback, front_cards: false, front_add: false, add_anew: false, seen: [(0, 0); 5], through: false, by_itself: None };
         Ok(Self {
             w: Arc::new(Mutex::new(w)),
             events,
@@ -671,24 +673,28 @@ impl Shell {
         });
     }
 
-    /// A pop-up that macOS does not show opens once more, in the way that works beside a program that fills the screen.
+    /// A small window that macOS does not show opens once more, in the way that works beside a program that fills the screen.
     /// shortcut: only one that has just opened. It does not follow a person who goes to such a program later.
     #[cfg(target_os = "macos")]
     fn show_beside_full_screen(&mut self, g: &mut Windows, ctx: &Context) {
         const A_MOMENT: Duration = Duration::from_millis(300);
         const NEW: Duration = Duration::from_secs(2);
-        let Some(w) = win::window(CARDS).filter(|w| win::is_visible(*w)) else { return self.mac.popup = None };
-        let since = self.mac.popup.filter(|p| p.0 == w).map_or_else(Instant::now, |p| p.1);
-        self.mac.popup = Some((w, since));
-        match since.elapsed() {
-            t if t < A_MOMENT => ctx.request_repaint_after(A_MOMENT - t),
-            t if t < NEW && !win::is_seen(w) && win::leave_dock() => {
-                g.cards.anew = true;
-                g.front_cards |= g.s.settings.bring_to_front;
-                // A main window that nobody sees leaves out the frame that does it.
-                ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+        let mut unseen = [false; 2];
+        for ((title, popup), unseen) in [CARDS, ADD].into_iter().zip(&mut self.mac.popups).zip(&mut unseen) {
+            let window = win::window(title).filter(|w| win::is_visible(*w));
+            *popup = window.map(|w| popup.filter(|p| p.0 == w).unwrap_or_else(|| (w, Instant::now())));
+            let Some((w, since)) = *popup else { continue };
+            match since.elapsed() {
+                t if t < A_MOMENT => ctx.request_repaint_after(A_MOMENT - t),
+                t => *unseen = t < NEW && !win::is_seen(w),
             }
-            _ => {}
+        }
+        if unseen.contains(&true) && win::leave_dock() {
+            g.cards.anew |= unseen[0];
+            g.front_cards |= unseen[0] && g.s.settings.bring_to_front;
+            g.add_anew |= unseen[1];
+            // A main window that nobody sees leaves out the frame that does it.
+            ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
         }
     }
 
@@ -958,7 +964,7 @@ impl eframe::App for Shell {
         if self.settings.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &g.s.settings)) {
             ctx.request_repaint();
         }
-        let (mut cards, add) = (g.cards.is_open(), g.s.adding);
+        let (mut cards, mut add) = (g.cards.is_open(), g.s.adding);
         if std::mem::take(&mut g.cards.anew) && win::window(CARDS).is_some() {
             // Left out of this frame it closes, and the next one opens it where the person is now.
             cards = false;
@@ -970,6 +976,10 @@ impl eframe::App for Shell {
         } else if std::mem::take(&mut g.front_add) {
             // The box in the main window has taken the wish.
             self.front_main = true;
+            ctx.request_repaint();
+        }
+        if std::mem::take(&mut g.add_anew) && win::window(ADD).is_some() {
+            add = false;
             ctx.request_repaint();
         }
         let (setup, news, feedback) = (g.s.setup.is_some(), g.s.updates.open, g.s.feedback.open);
@@ -1129,8 +1139,10 @@ impl Shell {
                     ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(g.through));
                 }
                 *frames += 1;
+                // Over the main window only when the person is there: a browser on another screen opens some of these too.
+                let over = win::window(MAIN).filter(|m| [ADD, NEWS, FEEDBACK].contains(&title) && win::is_in_front(*m));
                 // Not in its place after so many frames: better there than not at all.
-                if win::put(hwnd, small::WIDTH, height, win::window(MAIN).filter(|_| [ADD, NEWS, FEEDBACK].contains(&title))) || *frames > 20 {
+                if win::put(hwnd, small::WIDTH, height, over) || *frames > 20 {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     if is_card && g.cards.is_progress() && g.s.settings.bring_to_front {
                         win::raise(hwnd);

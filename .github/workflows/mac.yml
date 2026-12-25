@@ -36,7 +36,10 @@ jobs:
       - if: ${{ !cancelled() }}
         run: bash tools/mac/tell.sh cargo test --locked -p swath-link
       - if: ${{ !cancelled() }}
-        run: bash tools/mac/tell.sh cargo test --locked -p swath-engine -- --test-threads 6
+        run: bash tools/mac/tell.sh cargo test --locked -p swath-engine -- --test-threads 4 --skip speed::
+      # One at a time: these measure, and the machine is small.
+      - if: ${{ !cancelled() }}
+        run: bash tools/mac/tell.sh cargo test --locked -p swath-engine --test suite -- --test-threads 1 speed::
       - if: ${{ !cancelled() }}
         run: bash tools/mac/tell.sh cargo test --locked -p swath
       - if: ${{ !cancelled() }}

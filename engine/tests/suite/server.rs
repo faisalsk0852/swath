@@ -249,6 +249,8 @@ struct Inner {
     /// At this many connections the port is closed, so Windows itself refuses the next one.
     max_conns: AtomicUsize,
     down: AtomicBool,
+    /// The port is open.
+    open: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -270,6 +272,7 @@ impl Server {
             opened: AtomicUsize::new(0),
             max_conns: AtomicUsize::new(usize::MAX),
             down: AtomicBool::new(false),
+            open: AtomicBool::new(true),
             stop: AtomicBool::new(false),
         });
         let i = inner.clone();
@@ -335,6 +338,11 @@ impl Server {
     pub fn down(&self, down: bool) {
         self.0.down.store(down, SeqCst);
         self.knock();
+        // Windows knocks at a closed port again for a while, macOS says no at once.
+        let t = Instant::now();
+        while !down && !self.0.open.load(SeqCst) && t.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
     /// Lets the accept loop look at the flags, and ends all connections when it is over.
     fn knock(&self) {
@@ -358,11 +366,13 @@ fn accept(i: &Arc<Inner>, first: TcpListener) {
     while !i.stop.load(SeqCst) {
         if i.down.load(SeqCst) || i.conns.lock().unwrap().len() >= i.max_conns.load(SeqCst) {
             listener = None;
+            i.open.store(false, SeqCst);
             thread::sleep(Duration::from_millis(5));
             continue;
         }
         let Some(l) = &listener else {
             listener = TcpListener::bind(("127.0.0.1", i.port)).ok();
+            i.open.store(listener.is_some(), SeqCst);
             continue;
         };
         let Ok((stream, _)) = l.accept() else { continue };

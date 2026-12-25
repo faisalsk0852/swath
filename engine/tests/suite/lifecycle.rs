@@ -709,6 +709,7 @@ fn only_those_that_may_go_on_by_themselves() {
             let old = if crash { now } else { saved() }.replace("\"carry_on\": true,", "");
             fs::write(&list, old).unwrap();
         });
+        until(5.0, "the server has noticed", || (s.live("/off.bin") == 0).then_some(()));
         let (d, sent) = (rig.get(off).unwrap(), s.sent("/off.bin"));
         assert!(d.state == State::Paused && !d.carry_on && d.done > 0, "{d:#?}");
         assert!(rig.get(on).unwrap().carry_on);

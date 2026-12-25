@@ -5,7 +5,6 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst},
@@ -395,18 +394,26 @@ fn disk_full_with_unknown_size() {
 struct Locked(PathBuf);
 impl Locked {
     fn new(dir: &Path) -> Locked {
-        Locked::icacls(dir, &["/deny", &format!("{}:(OI)(CI)(WD,AD,DC,DE)", std::env::var("USERNAME").unwrap())]);
+        Locked::set(dir, true);
         assert!(fs::write(dir.join("probe"), "").is_err(), "the folder is not locked");
         Locked(dir.into())
     }
-    fn icacls(dir: &Path, args: &[&str]) {
-        let out = process::Command::new("icacls.exe").arg(dir).args(args).output().unwrap();
+    #[cfg(windows)]
+    fn set(dir: &Path, locked: bool) {
+        let me = std::env::var("USERNAME").unwrap();
+        let args = if locked { ["/deny".to_owned(), format!("{me}:(OI)(CI)(WD,AD,DC,DE)")] } else { ["/remove:d".to_owned(), me] };
+        let out = std::process::Command::new("icacls.exe").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
+    }
+    #[cfg(unix)]
+    fn set(dir: &Path, locked: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(if locked { 0o555 } else { 0o755 })).unwrap();
     }
 }
 impl Drop for Locked {
     fn drop(&mut self) {
-        Locked::icacls(&self.0, &["/remove:d", &std::env::var("USERNAME").unwrap()]);
+        Locked::set(&self.0, false);
     }
 }
 
@@ -1132,7 +1139,11 @@ fn one_bad_setting_costs_one_setting() {
 fn a_drive_that_is_not_there() {
     let (s, rig) = (Server::new(), Rig::new());
     let f = File::new(3 * MB).rate(3 * MB);
+    #[cfg(windows)]
     let gone = ('D'..='Z').rev().map(|c| PathBuf::from(format!("{c}:\\x"))).find(|p| !p.parent().unwrap().exists()).unwrap();
+    // Where macOS puts drives, and only macOS may make a folder there.
+    #[cfg(unix)]
+    let gone = PathBuf::from("/Volumes/Swath has no such drive/x");
     let id = rig.offer(request(&s.file("/f.bin", &f)), WAIT).unwrap();
     rig.wait(id, 5.0, "it runs", |d| d.done > 0);
     rig.send(Command::Save { id, dir: gone.clone(), name: None });
@@ -1393,6 +1404,7 @@ fn waiting_downloads_leave_the_server_alone() {
         rig.finish(ids[0], 60.0, &f);
         took.push(t.elapsed().as_secs_f64());
         ids[1..].iter().for_each(|id| rig.send(Command::Cancel(*id)));
+        until(5.0, "the server has noticed", || (paths.iter().map(|p| s.live(p)).sum::<usize>() == 0).then_some(()));
         // And later, when nothing else is in the list?
         let id = rig.add(&s.url(paths[0]));
         thread::sleep(secs(5.0));

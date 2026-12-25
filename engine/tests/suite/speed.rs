@@ -132,14 +132,14 @@ fn own_limit_of_one_download() {
     rig.save(id, None);
     rig.wait(id, 5.0, "limit", |d| d.limit_mbps == Some(16));
     // (sent, counted by the engine, connections), twice a second
-    let look = || rig.get(id).map(|d| (s.sent("/f.bin"), d.done, d.connections)).unwrap();
+    let look = || rig.get(id).map(|d| (s.sent("/f.bin"), d.done, d.connections, Instant::now())).unwrap();
     let trace: Vec<_> = std::iter::repeat_with(|| {
         thread::sleep(Duration::from_millis(500));
         look()
     })
     .take(14)
     .collect();
-    let got = (trace[13].0 - trace[3].0) as f64 / 5.0;
+    let got = (trace[13].0 - trace[3].0) as f64 / (trace[13].3 - trace[3].3).as_secs_f64();
     println!("own limit 2 MB/s: {:.2} MB/s", got / 1e6);
     assert!((1.89e6..2.11e6).contains(&got), "{got:.0} bytes a second: {trace:?}\n{:#?}", s.hits("/f.bin"));
     // Off again: the rest comes at full speed.

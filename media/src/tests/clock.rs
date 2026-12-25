@@ -1,6 +1,6 @@
 //! Picture and sound stay in step, whatever the clocks of the pieces do.
-use super::join::*;
-use crate::{clips::*, mark::Mark};
+use super::{join::*, *};
+use crate::mark::Mark;
 use std::path::Path;
 
 /// Sample number in the clip and time in the file, for all samples of `stream` that come from the clip.

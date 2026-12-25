@@ -2,16 +2,11 @@
 use std::{
     env,
     io::{self, Read, Write},
-    os::windows::{io::AsRawHandle, process::CommandExt},
     process::{Command, Stdio},
     thread::sleep,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use swath_link::{FromApp, MAX_MESSAGE, ToApp, browsers::Browser, call, data_dir, state::note_hello};
-use windows_sys::Win32::{
-    Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
-    System::Threading::{CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS},
-};
 
 /// An offer brings its own limit, `Request::until`; this one is for everything else.
 const WAIT: Duration = Duration::from_secs(9);
@@ -84,7 +79,13 @@ fn read() -> io::Result<ToApp> {
     Ok(serde_json::from_slice(&json)?)
 }
 
+#[cfg(windows)]
 fn start_app() -> io::Result<()> {
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use windows_sys::Win32::{
+        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
+        System::Threading::{CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS},
+    };
     // The app must not hold on to our pipes, or the browser waits for them to close.
     for h in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
         unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
@@ -103,4 +104,31 @@ fn start_app() -> io::Result<()> {
     };
     // Firefox ends everything in the host's job, so the app has to leave it where that is allowed.
     start(CREATE_BREAKAWAY_FROM_JOB).or_else(|_| start(0)).map(drop)
+}
+
+#[cfg(target_os = "macos")]
+fn start_app() -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let app = env::current_exe()?.with_file_name("swath");
+    // Swath.app/Contents/MacOS/swath
+    let bundle = app.ancestors().nth(3).filter(|b| b.extension().is_some_and(|e| e == "app"));
+    let mut start = match bundle {
+        // Through macOS, which then knows it as the one app it is, and not as a part of the browser.
+        Some(bundle) if env::var_os("SWATH_DATA_DIR").is_none() => {
+            let mut open = Command::new("/usr/bin/open");
+            open.arg("-g").arg("-a").arg(bundle).arg("--args");
+            open
+        }
+        // A test run has to keep its variables, and outside of a bundle there is nothing to open.
+        _ => Command::new(&app),
+    };
+    start
+        .arg("--background")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Firefox may end the whole group of the host.
+        .process_group(0)
+        .spawn()
+        .map(drop)
 }

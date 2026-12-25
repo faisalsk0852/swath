@@ -5,7 +5,8 @@ use crate::{
     shared::{Browsers, Link, Setup, Shared, is_connected},
     small_windows::{check, sent_host},
     update::{self, Step, VERSION},
-    win, words,
+    win,
+    words::{self, here},
 };
 use eframe::egui::{
     self, Align, Align2, Layout, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
@@ -123,8 +124,9 @@ fn pick<T: PartialEq + Clone>(ui: &mut Ui, title: &str, about: &str, value: &mut
 
 fn general(ui: &mut Ui, s: &mut Settings) {
     kit::card(ui, |ui| {
-        switch(ui, "Start with Windows", "Ready to catch downloads as soon as you sign in.", &mut s.start_with_windows);
-        let about = "Downloads carry on. Find the app beside the clock.";
+        let about = here("Ready to catch downloads as soon as you sign in.");
+        switch(ui, here("Start with Windows"), about, &mut s.start_with_windows);
+        let about = here("Downloads carry on. Find the app beside the clock.");
         switch(ui, "Keep running when I close the window", about, &mut s.keep_running);
         switch(ui, "Tell me when a file finishes", "", &mut s.notify_finished);
         let about = "Opens \"Add a link\" when you come to Swath with a link copied.";
@@ -392,7 +394,7 @@ fn downloads(ui: &mut Ui, s: &mut Settings) {
     kit::card(ui, |ui| {
         let when = [(RemoveFinished::Never, "Never"), (RemoveFinished::AfterOneDay, "After one day"), (RemoveFinished::AtOnce, "At once")];
         pick(ui, "Remove finished files from the list", "The files stay in their folders.", &mut s.remove_finished, &when);
-        let done = [(WhenDone::Nothing, "Do nothing"), (WhenDone::Sleep, "Put the PC to sleep"), (WhenDone::ShutDown, "Shut down the PC")];
+        let done = [(WhenDone::Nothing, "Do nothing"), (WhenDone::Sleep, here("Put the PC to sleep")), (WhenDone::ShutDown, here("Shut down the PC"))];
         pick(ui, "When everything is done", "", &mut s.when_done, &done);
     });
 }
@@ -400,7 +402,7 @@ fn downloads(ui: &mut Ui, s: &mut Settings) {
 fn folders(ui: &mut Ui, state: &mut State, s: &mut Settings) {
     let c = kit::colors(ui.ctx());
     kit::card(ui, |ui| {
-        let drive = s.base_dir.components().next().map_or(String::new(), |d| d.as_os_str().to_string_lossy().into_owned());
+        let drive = words::drive(&s.base_dir);
         let ctx = ui.ctx().clone();
         let free = state.free.get(&s.base_dir, ui.input(|i| i.time), move |dir| {
             let free = win::free_space(dir);
@@ -411,7 +413,7 @@ fn folders(ui: &mut Ui, state: &mut State, s: &mut Settings) {
         let free = match free {
             None => "Checking how much space is free.".into(),
             Some(Some(b)) => format!("{drive} has {} free.", words::size(b)),
-            Some(None) => format!("{drive} can't be reached right now."),
+            Some(None) => format!("{} can't be reached right now.", if drive == "This Mac" { "This folder" } else { &drive }),
         };
         kit::setting(ui, "Save downloads in", &free, |ui| {
             if kit::button(ui, "Change", Kind::Tone, true).clicked()
@@ -593,7 +595,7 @@ fn check_name(name: &str) -> Result<String, String> {
         _ if name.contains(|c: char| c.is_control() || "<>:\"/\\|?*".contains(c)) => {
             Err("A name can't contain \\ / : * ? \" < > or |.".into())
         }
-        _ if name.ends_with('.') || name.chars().count() > 100 || device => Err("Windows doesn't allow this name.".into()),
+        _ if name.ends_with('.') || name.chars().count() > 100 || device => Err(here("Windows doesn't allow this name.").into()),
         _ => Ok(name.into()),
     }
 }
@@ -721,7 +723,7 @@ fn browsers(ui: &mut Ui, state: &mut State, s: &mut Settings, setup: &mut Option
             ui.add_space(10.0);
         }
     });
-    kit::text(ui, "Hold Alt while you click to let the browser handle one file.", Font::Caption, c.text_2);
+    kit::text(ui, here("Hold Alt while you click to let the browser handle one file."), Font::Caption, c.text_2);
 }
 
 fn about(ui: &mut Ui, set: &mut Settings, s: &mut Shared) {
@@ -732,18 +734,27 @@ fn about(ui: &mut Ui, set: &mut Settings, s: &mut Shared) {
         switch(ui, "Check for updates by itself", about, &mut set.check_updates);
     });
     kit::card(ui, |ui| {
-        let here = feedback::is_open_to_all();
-        let mut form = |title: &str, about: &str, label: &str, topic: Topic, kind: &str| {
-            let about = if here { about } else { "Opens a form at GitHub, which needs an account there." };
-            kit::setting(ui, title, about, |ui| match kit::button(ui, label, Kind::Tone, true).clicked() {
-                true if here => s.feedback.start(topic),
-                true => _ = update::form(kind).map(|url| win::browse(&url)),
-                false => {}
+        let open = feedback::is_open_to_all();
+        let mut form = |title: &str, about: &str, label: &str, topic: Topic| {
+            let about = if open { about } else { "Opens a form at GitHub, which needs an account there." };
+            kit::setting(ui, title, about, |ui| {
+                if kit::button(ui, label, Kind::Tone, true).clicked() {
+                    tell_us(s, topic);
+                }
             });
         };
-        form("Something does not work", "Write what happened and press Send. No account needed.", "Report a problem", Topic::Problem, "problem");
-        form("An idea for Swath", "Say what you miss. No account needed.", "Suggest an idea", Topic::Idea, "idea");
+        form("Something does not work", "Write what happened and press Send. No account needed.", "Report a problem", Topic::Problem);
+        form("An idea for Swath", "Say what you miss. No account needed.", "Suggest an idea", Topic::Idea);
     });
+}
+
+/// Opens the window for a problem or an idea, or the form at GitHub.
+pub fn tell_us(s: &mut Shared, topic: Topic) {
+    match topic {
+        _ if feedback::is_open_to_all() => s.feedback.start(topic),
+        Topic::Problem => _ = update::form("problem").map(|url| win::browse(&url)),
+        Topic::Idea => _ = update::form("idea").map(|url| win::browse(&url)),
+    }
 }
 
 /// Which version this is, and everything on the way to the next one.

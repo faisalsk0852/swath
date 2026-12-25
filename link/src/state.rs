@@ -1,6 +1,6 @@
 //! Does the extension still catch downloads? A browser can lose it without a word: Firefox forgets
 //! an add-on that is not signed, Chrome and Edge switch it off together with Developer mode.
-//! The extension says hello whenever it starts, and `swath-host.exe` notes the time of that, and
+//! The extension says hello whenever it starts, and `swath-host` notes the time of that, and
 //! of every download it has handed over.
 use crate::browsers::{Browser, signed};
 use std::{
@@ -15,7 +15,7 @@ const PATIENCE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Link {
-    /// The extension has not said hello yet, on this PC.
+    /// The extension has not said hello yet, on this computer.
     Never,
     /// The browser is open and the extension is there.
     Catching,

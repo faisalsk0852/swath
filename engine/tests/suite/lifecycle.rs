@@ -2,7 +2,6 @@
 use crate::{rig::*, server::*};
 use std::{
     fs,
-    os::windows::fs::OpenOptionsExt,
     path::Path,
     process::{self, Stdio},
     sync::{
@@ -212,7 +211,7 @@ fn cancel_at_full_speed_leaves_nothing() {
     // A virus scanner looks at the file at that moment.
     let id = rig.offer(request(&url), WAIT).unwrap();
     rig.wait(id, 5.0, "running", |d| d.done > MB);
-    let held = fs::OpenOptions::new().read(true).share_mode(3).open(&rig.parts()[0]).unwrap();
+    let held = hooks::hold(&rig.parts()[0]).unwrap();
     let scan = thread::spawn(move || {
         thread::sleep(Duration::from_millis(300));
         drop(held);
@@ -280,7 +279,7 @@ fn a_locked_file_goes_at_the_next_start() {
     let id = rig.offer(request(&s.file("/f.bin", &File::new(40 * MB).rate(MB))), WAIT).unwrap();
     rig.wait(id, 5.0, "running", |d| d.done > MB);
     let part = rig.parts()[0].clone();
-    let mut held = Some(fs::OpenOptions::new().read(true).share_mode(3).open(&part).unwrap());
+    let mut held = Some(hooks::hold(&part).unwrap());
     rig.send(Command::Cancel(id));
     rig.restart(|r| {
         assert_eq!(r.parts(), [part]);
@@ -377,11 +376,11 @@ fn a_complete_download_survives_a_crash() {
     assert_eq!(s.sent("/f.bin"), sent, "fetched again");
 }
 
-/// The file goes to the real Recycle Bin, so it is one tiny file.
+/// The file goes to the real Recycle Bin or Trash, so it is one tiny file.
 #[test]
 #[ignore = "fills the person's Recycle Bin"]
 fn delete_uses_the_recycle_bin() {
-    swath_engine::hooks::REAL_BIN.store(true, SeqCst);
+    hooks::REAL_BIN.store(true, SeqCst);
     let (s, rig) = (Server::new(), Rig::new());
     let f = File::new(16);
     let d = rig.finish(rig.add(&s.file("/swath-test-delete-me.bin", &f)), 10.0, &f);
@@ -638,7 +637,6 @@ fn wake_is_called_but_not_too_often() {
 /// A cancelled file that somebody holds costs neither time nor the progress of the others.
 #[test]
 fn a_locked_file_holds_up_nobody() {
-    use std::os::windows::fs::OpenOptionsExt;
     let (s, mut rig) = (Server::new(), Rig::with(|s| s.max_connections = 8));
     let (f, other) = (File::new(60 * MB).rate(MB), File::new(5 * MB).rate(MB));
     let id = rig.add(&s.file("/f.bin", &f));
@@ -647,7 +645,7 @@ fn a_locked_file_holds_up_nobody() {
     rig.wait(held, 10.0, "running", |d| d.done > MB);
     let part = rig.parts().into_iter().find(|p| p.to_string_lossy().contains("held")).unwrap();
     // Reading and writing is fine, deleting is not.
-    let lock = fs::File::options().read(true).share_mode(3).open(&part).unwrap();
+    let lock = hooks::hold(&part).unwrap();
     rig.send(Command::Cancel(held));
     until(5.0, "off the list", || rig.get(held).is_none().then_some(()));
     let before = rig.get(id).unwrap().done;
@@ -780,6 +778,8 @@ fn start_child(root: &Path, url: &str) -> process::Child {
         .unwrap()
 }
 
+/// Only Windows deletes a file when the program that made it is killed, see `New` in `os/mac.rs`.
+#[cfg(windows)]
 #[test]
 fn killed_before_the_list_knows_the_partial_file() {
     let s = Server::new();

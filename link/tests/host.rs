@@ -1,5 +1,6 @@
-//! Drives swath-host.exe the way a browser does, through its stdio.
+//! Drives swath-host the way a browser does, through its stdio.
 use std::{
+    env::consts::EXE_SUFFIX,
     fs,
     io::{Read, Write},
     path::Path,
@@ -36,10 +37,10 @@ fn send(host: &Path, pipe: &str, json: &str) -> String {
 #[test]
 fn starts_the_app_and_answers_like_a_browser_expects() {
     let id = std::process::id();
-    let pipe = format!("swath-test-host-{id}");
+    let pipe = format!("swath-test-{id}"); // short: it is twice in the path of the socket on the Mac
     let dir = std::env::temp_dir().join(&pipe);
     fs::create_dir_all(&dir).unwrap();
-    let host = dir.join("swath-host.exe");
+    let host = dir.join(format!("swath-host{EXE_SUFFIX}"));
     fs::copy(HOST, &host).unwrap();
     let offer = |url: &str| format!(r#"{{"Offer":{{"url":"{url}","browser":"chrome","cookies":"a=1"}}}}"#);
 
@@ -48,8 +49,8 @@ fn starts_the_app_and_answers_like_a_browser_expects() {
     assert_eq!(send(&host, &pipe, &offer("https://example.com/take.zip")), r#""Refused""#);
     assert!(begun.elapsed() < Duration::from_secs(3));
 
-    let fake = Path::new(HOST).with_file_name("examples").join("fake-app.exe");
-    fs::copy(fake, dir.join("swath.exe")).unwrap();
+    let fake = Path::new(HOST).with_file_name("examples").join(format!("fake-app{EXE_SUFFIX}"));
+    fs::copy(fake, dir.join(format!("swath{EXE_SUFFIX}"))).unwrap();
 
     // Hello does not start the app, but is noted. An offer starts it.
     assert_eq!(send(&host, &pipe, r#"{"Hello":{"browser":"chrome"}}"#), r#""Refused""#);

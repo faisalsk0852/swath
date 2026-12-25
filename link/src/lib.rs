@@ -1,22 +1,19 @@
 //! Pipe between the browser host and the app: one JSON line each way. Rules: docs/SPEC.md.
 pub mod browsers;
+#[cfg(windows)]
 pub mod drag;
+// The same functions with the same names for each system.
+#[cfg_attr(target_os = "macos", path = "owner_mac.rs")]
 mod owner;
 pub mod state;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{io, os::windows::io::AsRawHandle, path::PathBuf, sync::Arc, time::Duration};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use swath_core::{Id, Request};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::windows::named_pipe::{ClientOptions, NamedPipeServer},
     runtime::{self, Runtime},
-    time::{sleep, timeout},
-};
-use windows_sys::Win32::{
-    Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY},
-    System::Pipes::GetNamedPipeServerProcessId,
-    UI::WindowsAndMessaging::AllowSetForegroundWindow,
+    time::timeout,
 };
 
 /// Longest message either way, also the browsers' own limit for a host's answer.
@@ -55,26 +52,23 @@ pub fn serve(
     handler: impl Fn(ToApp) -> FromApp + Send + Sync + 'static,
     sent: impl Fn(FromApp, bool) + Send + Sync + 'static,
 ) -> io::Result<Option<Server>> {
-    serve_on(pipe_name(), handler, sent)
+    serve_on(owner::pipe_name(), handler, sent)
 }
 
 /// Sends one message to the running app. `NotFound` means that it is not running.
 pub fn call(m: &ToApp, wait: Duration) -> io::Result<FromApp> {
-    call_on(&pipe_name(), m, wait)
+    call_on(&owner::pipe_name(), m, wait)
 }
 
 /// Where settings and the list are; `SWATH_DATA_DIR` overrides it.
 pub fn data_dir() -> PathBuf {
     std::env::var_os("SWATH_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Swath")
+        #[cfg(windows)]
+        let folder = std::env::var_os("APPDATA").map(PathBuf::from);
+        #[cfg(target_os = "macos")]
+        let folder = std::env::home_dir().map(|home| home.join("Library/Application Support"));
+        folder.unwrap_or_else(std::env::temp_dir).join("Swath")
     })
-}
-
-/// `SWATH_PIPE` may be a bare name or a full path.
-fn pipe_name() -> String {
-    let name = std::env::var("SWATH_PIPE")
-        .unwrap_or_else(|_| format!("swath-{}", std::env::var("USERNAME").unwrap_or_default()));
-    if name.starts_with('\\') { name } else { format!(r"\\.\pipe\{name}") }
 }
 
 fn serve_on(
@@ -86,40 +80,25 @@ fn serve_on(
         runtime::Builder::new_multi_thread().worker_threads(1).thread_name("swath-link").enable_all().build()?;
     let first = {
         let _inside = runtime.enter();
-        owner::create_pipe(&name, true)
+        owner::listen(&name)?
     };
-    match first {
-        Ok(pipe) => runtime.spawn(accept(name, pipe, Arc::new(handler), Arc::new(sent))),
-        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    let Some(listener) = first else { return Ok(None) };
+    runtime.spawn(accept(listener, Arc::new(handler), Arc::new(sent)));
     Ok(Some(Server(Some(runtime))))
 }
 
-async fn accept<H, S>(name: String, mut pipe: NamedPipeServer, handler: Arc<H>, sent: Arc<S>)
+async fn accept<H, S>(mut listener: owner::Listener, handler: Arc<H>, sent: Arc<S>)
 where
     H: Fn(ToApp) -> FromApp + Send + Sync + 'static,
     S: Fn(FromApp, bool) + Send + Sync + 'static,
 {
     loop {
-        if pipe.connect().await.is_err() {
-            // The client left before we got to it.
-            let _ = pipe.disconnect();
-            sleep(Duration::from_millis(20)).await;
-            continue;
-        }
-        // The next instance comes before the answer, so the name never disappears.
-        let next = loop {
-            match owner::create_pipe(&name, false) {
-                Ok(next) => break next,
-                Err(_) => sleep(Duration::from_millis(100)).await,
-            }
-        };
-        tokio::spawn(answer(std::mem::replace(&mut pipe, next), handler.clone(), sent.clone()));
+        let pipe = listener.accept().await;
+        tokio::spawn(answer(pipe, handler.clone(), sent.clone()));
     }
 }
 
-async fn answer<H, S>(mut pipe: NamedPipeServer, handler: Arc<H>, sent: Arc<S>) -> io::Result<()>
+async fn answer<H, S>(mut pipe: owner::Stream, handler: Arc<H>, sent: Arc<S>) -> io::Result<()>
 where
     H: Fn(ToApp) -> FromApp + Send + Sync + 'static,
     S: Fn(FromApp, bool) + Send + Sync + 'static,
@@ -141,28 +120,7 @@ fn call_on(name: &str, m: &ToApp, wait: Duration) -> io::Result<FromApp> {
     let message = line(m)?;
     runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         timeout(wait, async {
-            let mut pipe = loop {
-                // Tokio's default lets the server identify us, not act as us.
-                match ClientOptions::new().open(name) {
-                    Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
-                        sleep(Duration::from_millis(10)).await
-                    }
-                    opened => break opened?,
-                }
-            };
-            let handle = pipe.as_raw_handle();
-            // Another account could have taken the name first, and offers carry cookies.
-            if owner::of(handle)? != owner::me()? {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            // We are close to the person's click; the app needs our word to come to the front.
-            // Windows may refuse, then the app flashes in the taskbar.
-            unsafe {
-                let mut app = 0;
-                if GetNamedPipeServerProcessId(handle, &mut app) != 0 {
-                    AllowSetForegroundWindow(app);
-                }
-            }
+            let mut pipe = owner::connect(name).await?;
             pipe.write_all(&message).await?;
             read(&mut pipe).await
         })
@@ -199,7 +157,18 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     fn name(test: &str) -> String {
-        format!(r"\\.\pipe\swath-test-{test}-{}", std::process::id())
+        let name = format!("swath-{test}-{}", std::process::id());
+        if cfg!(windows) { format!(r"\\.\pipe\{name}") } else { std::env::temp_dir().join(name).display().to_string() }
+    }
+
+    /// A client that knows nothing of our messages.
+    #[cfg(windows)]
+    fn stranger(name: &str) -> std::fs::File {
+        std::fs::File::options().read(true).write(true).open(name).unwrap()
+    }
+    #[cfg(target_os = "macos")]
+    fn stranger(name: &str) -> std::os::unix::net::UnixStream {
+        std::os::unix::net::UnixStream::connect(format!("{name}/socket")).unwrap()
     }
 
     fn offer(url: &str) -> ToApp {
@@ -281,7 +250,7 @@ mod tests {
         let mut huge = vec![b'x'; MAX_MESSAGE + 10];
         huge.push(b'\n');
         for bad in [&b"hello\n"[..], b"{\"Offer\":5}\n", b"\n", b"\"Quit\"\n", &huge] {
-            let mut pipe = std::fs::File::options().read(true).write(true).open(&name).unwrap();
+            let mut pipe = stranger(&name);
             let _ = pipe.write_all(bad); // breaks off once the limit is reached
             let mut reply = vec![];
             let _ = pipe.read_to_end(&mut reply);

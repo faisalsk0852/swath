@@ -1,0 +1,123 @@
+name: Mac
+
+on:
+  push:
+    branches: [mac]
+  # The button for this shows only once the file is on the main branch.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: Tests
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Each one runs even when the one before has failed.
+      - run: cargo test --locked -p swath-core
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked -p swath-media
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked -p swath-link
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked -p swath-engine -- --test-threads 6
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked -p swath
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked -p swath --no-default-features --features demo
+
+  app:
+    name: App and pictures
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tools/mac/bundle.sh
+      - run: bash tools/mac/dmg.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: Swath
+          path: |
+            dist/Swath-*-mac.zip
+            dist/Swath-*.dmg
+          if-no-files-found: error
+      - if: ${{ !cancelled() }}
+        run: bash tools/mac/install.test.sh
+      - name: Start the app
+        if: ${{ !cancelled() }}
+        run: mkdir -p pictures && bash tools/mac/try.sh dist/Swath.app pictures/real-window.png
+      - name: Open the dmg
+        if: ${{ !cancelled() }}
+        run: |
+          hdiutil attach dist/Swath-*.dmg
+          open /Volumes/Swath
+          sleep 5
+          screencapture -x pictures/dmg.png
+          hdiutil detach -force /Volumes/Swath
+      - name: Pictures of the demo
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p pictures
+          cargo build --locked -p swath --no-default-features --features demo
+          missing=0
+          for theme in light dark; do
+            for screen in main empty names once parts many limit general speed downloads folders browsers capture video progress finished add setup-chrome setup-edge setup-firefox connected about update news feedback feedback-idea; do
+              shot="$RUNNER_TEMP/$screen-$theme.bmp"
+              SWATH_DEMO=$screen SWATH_THEME=$theme SWATH_SHOT=$shot perl -e 'alarm 30; exec @ARGV' target/debug/swath-demo || true
+              [ -s "$shot" ] && sips -s format png "$shot" --out "pictures/$screen-$theme.png" >/dev/null || { echo "::error::No picture of $screen, $theme"; missing=1; }
+            done
+          done
+          exit $missing
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures
+          path: pictures/
+
+  others:
+    name: Starts on ${{ matrix.mac }}
+    needs: app
+    # Also when only the pictures went wrong.
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Swath
+          path: got
+      - run: |
+          ditto -x -k got/Swath-*-mac.zip got
+          codesign --verify --deep --strict --verbose=2 got/Swath.app
+          bash tools/mac/try.sh got/Swath.app window.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: window-${{ matrix.mac }}
+          path: window.png

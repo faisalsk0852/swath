@@ -1,7 +1,52 @@
 //! Numbers and states as words. 1 MB is 1,000,000 bytes, so MB/s times 8 is Mbps.
-use std::path::{Path, PathBuf};
-use crate::shared::Link;
+use std::path::Path;
+use crate::{kit, shared::Link};
 use swath_core::*;
+
+/// What Windows and the Mac call differently: the words of Windows, and those of the Mac.
+const MAC: [(&str, &str); 28] = [
+    ("Start with Windows", "Open at login"),
+    ("Ready to catch downloads as soon as you sign in.", "Ready to catch downloads as soon as you log in."),
+    ("Downloads carry on. Find the app beside the clock.", "Downloads carry on. Find Swath in the menu bar."),
+    ("Follows Windows", "Follows macOS"),
+    ("Put the PC to sleep", "Put the Mac to sleep"),
+    ("Shut down the PC", "Shut down the Mac"),
+    ("Windows doesn't allow this name.", "This name can't be used."),
+    ("Hold Alt while you click to let the browser handle one file.", "Hold Option (⌥) while you click to let the browser handle one file."),
+    ("Show in folder", "Show in Finder"),
+    ("Delete file", "Move to Trash"),
+    ("Move this file to the Recycle Bin?", "Move this file to the Trash?"),
+    ("Auto-resume after a power cut", "Auto-resume"),
+    ("Minimise to tray", "To the menu bar"),
+    ("Enter", "↩"),
+    ("Ctrl+Enter", "⌘↩"),
+    ("Ctrl+C", "⌘C"),
+    ("Del", "⌫"),
+    ("Shift+Del", "⌥⌘⌫"),
+    ("Or press Ctrl+V", "Or press ⌘V"),
+    ("Swath adds its version and that of Windows, nothing else.", "Swath adds its version and that of macOS, nothing else."),
+    ("In {}, press Ctrl+V, then Enter. The address is copied.", "In {}, press ⌘V, then Return. The address is copied."),
+    ("Type {} in {}, then press Enter.", "Type {} in {}, then press Return."),
+    ("Cannot drag? Press Load unpacked in {}, then paste the folder.", "Cannot drag? Press Load unpacked in {}, then ⇧⌘G, and paste the folder."),
+    ("Paste, then press Enter", "Press ⇧⌘G, paste, then Return"),
+    // In the menu of the tray icon. In the window they are the same.
+    ("Add a link", "Add a Link…"),
+    ("Pause all", "Pause All"),
+    ("Resume all", "Resume All"),
+    ("Quit", "Quit Swath"),
+];
+
+/// These words of Windows as this system says them.
+pub fn here(words: &'static str) -> &'static str {
+    let found = MAC.iter().find(|w| w.0 == words);
+    debug_assert!(found.is_some(), "the Mac has no words for {words:?}");
+    found.filter(|_| kit::is_mac()).map_or(words, |w| w.1)
+}
+
+/// The same with these names in the places of `{}`.
+pub fn here_with(words: &'static str, names: &[&str]) -> String {
+    names.iter().fold(here(words).into(), |all: String, name| all.replacen("{}", name, 1))
+}
 
 pub fn size(b: u64) -> String {
     let (v, unit) = match b {
@@ -142,6 +187,15 @@ pub fn lost(name: &str, forgets: bool) -> String {
     if forgets { format!("{name} forgets Swath when it closes.") } else { format!("{name} no longer has Swath.") }
 }
 
+/// The disk that a folder is on: "C:", or "This Mac" and the name of any other disk.
+pub fn drive(dir: &Path) -> String {
+    let mut parts = dir.components().map(|c| c.as_os_str().to_string_lossy().into_owned());
+    if !kit::is_mac() {
+        return parts.next().unwrap_or_default();
+    }
+    if parts.nth(1).as_deref() == Some("Volumes") { parts.next() } else { None }.unwrap_or("This Mac".into())
+}
+
 /// For a taskbar button or the tray icon, which cut the end.
 pub fn title(d: &Download) -> String {
     match (&d.state, percent(d)) {
@@ -183,7 +237,7 @@ pub fn symbol(f: &Folder) -> &'static str {
         _ if holds("pdf") => icon::DOCUMENT,
         _ if holds("jpg") => icon::IMAGE,
         _ if holds("mp3") => icon::MUSIC,
-        _ if holds("exe") => icon::PROGRAM,
+        _ if holds("exe") || holds("dmg") => icon::PROGRAM,
         _ if holds("mp4") => icon::VIDEO,
         _ => icon::FOLDER,
     }
@@ -191,7 +245,7 @@ pub fn symbol(f: &Folder) -> &'static str {
 
 /// "Downloads\Compressed" for a folder of the person's own, else the whole path.
 pub fn place(dir: &Path) -> String {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+    let home = std::env::home_dir().unwrap_or_default();
     match dir.strip_prefix(home) {
         Ok(rest) if rest != Path::new("") => rest.display().to_string(),
         _ => dir.display().to_string(),
@@ -289,6 +343,16 @@ mod tests {
         assert_eq!(title(&sample("")), "50% file.zip");
         assert_eq!(title(&Download { size: None, ..sample("") }), "50 bytes file.zip");
         assert_eq!(title(&Download { state: State::Paused, ..sample("") }), "Paused. file.zip");
+    }
+
+    #[test]
+    fn both_systems_have_their_words() {
+        assert!(MAC.iter().enumerate().all(|(i, w)| w.0 != w.1 && MAC[..i].iter().all(|x| x.0 != w.0)));
+        // Every entry is in use, and `here` itself says when one is missing.
+        assert_eq!(here("Show in folder"), kit::either("Show in folder", "Show in Finder"));
+        assert_eq!(here_with("Type {} in {}, then press Enter.", &["a", "b"]), kit::either("Type a in b, then press Enter.", "Type a in b, then press Return."));
+        assert_eq!(drive(Path::new("/Volumes/Photos/2025")), kit::either("/", "Photos").replace('/', std::path::MAIN_SEPARATOR_STR));
+        assert_eq!(drive(Path::new("/Users/me/Downloads")), kit::either("/", "This Mac").replace('/', std::path::MAIN_SEPARATOR_STR));
     }
 
     #[test]

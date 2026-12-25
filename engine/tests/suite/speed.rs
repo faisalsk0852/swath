@@ -197,7 +197,7 @@ fn not_slower_than_curl() {
     let curl = || {
         let out = one.root.join("curl.bin");
         let t = Instant::now();
-        let ok = process::Command::new("curl.exe").args(["-s", "--http1.1", "-o"]).arg(&out).arg(&url).status().unwrap();
+        let ok = process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" }).args(["-s", "--http1.1", "-o"]).arg(&out).arg(&url).status().unwrap();
         let written = t.elapsed().as_secs_f64();
         assert!(ok.success());
         fs::OpenOptions::new().write(true).open(&out).unwrap().sync_all().unwrap();

@@ -1,10 +1,12 @@
 //! Stand-in engine with the content of the Figma frames, for building and checking the windows.
 //! `cargo build -p swath --no-default-features --features demo`, then tools/shot.sh
+//! With SWATH_LOOK=mac it looks as on a Mac, as far as Windows has the fonts and symbols for it.
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, Once, OnceLock},
     time::{Duration, Instant},
 };
+use crate::kit::either;
 use swath_core::*;
 
 /// As in `swath_link::state`.
@@ -51,6 +53,9 @@ impl Engine {
         s.skip_sites = vec!["example.com".into(), "mail.example.org".into()];
         let screen = std::env::var("SWATH_DEMO").unwrap_or_default();
         s.limit_on = ["limit", "speed"].contains(&screen.as_str());
+        if let Some(f) = s.folders.iter_mut().find(|f| crate::kit::is_mac() && f.name == "Programs") {
+            (f.name, f.types) = ("Apps".into(), vec!["dmg".into(), "pkg".into()]);
+        }
         let midnight = now() - crate::win::local_time(now()).1 as u64 * 60;
         let gb = 1_000_000_000u64;
         let d = |id, name: &str, size: u64, done: u64, state: State| Download {
@@ -95,12 +100,12 @@ impl Engine {
             iso,
             d(6, "fonts-archive.zip", 90_000_000, 16_200_000, State::Retrying { at: now() + 42, why: Why::ServerBusy }),
             d(5, "annual-report.pdf", 12_000_000, 0, State::Waiting),
-            d(4, "setup-tool.exe", 80_000_000, 32_800_000, State::Failed(Why::LinkExpired)),
+            d(4, either("setup-tool.exe", "setup-tool.pkg"), 80_000_000, 32_800_000, State::Failed(Why::LinkExpired)),
         ];
         // Name, MB, and hours after today's midnight.
         for (i, (name, mb, at)) in [
             ("lecture-07.mp4", 1200, 14.2),
-            ("editor-setup.exe", 96, 13.0 + 5.0 / 60.0),
+            (either("editor-setup.exe", "editor-setup.dmg"), 96, 13.0 + 5.0 / 60.0),
             ("field-recording.flac", 48, 11.8),
             ("photos-2025.zip", 640, -3.0),
             ("lecture-06.mp4", 1100, -5.5),
@@ -308,6 +313,7 @@ fn act(frame: u64, input: &mut eframe::egui::RawInput, engine: &Engine) {
                 match part {
                     "Ctrl" => modifiers = modifiers | Modifiers::CTRL | Modifiers::COMMAND,
                     "Shift" => modifiers = modifiers | Modifiers::SHIFT,
+                    "Alt" => modifiers = modifiers | Modifiers::ALT,
                     k => key = Key::from_name(k).expect("a key"),
                 }
             }
@@ -333,6 +339,8 @@ fn act(frame: u64, input: &mut eframe::egui::RawInput, engine: &Engine) {
         }
     }
 }
+
+const TITLE: &str = "Swath demo";
 
 /// One screen in a window of its own, chosen by SWATH_DEMO and SWATH_THEME. See tools/shot.sh.
 pub fn run() -> eframe::Result {
@@ -376,6 +384,11 @@ pub fn run() -> eframe::Result {
                 "news" => _ = small::news(ui, &mut self.5, s),
                 _ if screen.starts_with("feedback") => _ = small::feedback(ui, &mut self.6, s),
                 _ => main.show(ui, s),
+            }
+            #[cfg(target_os = "macos")]
+            if let (Some(w), Some(l)) = (crate::win::window(TITLE), kit::lights_of(ui.ctx(), ui.ctx().viewport_id())) {
+                crate::win::place_buttons(w, l.left, l.middle);
+                crate::win::allow_buttons(w, l.minimise, l.zoom);
             }
         }
     }
@@ -447,11 +460,10 @@ pub fn run() -> eframe::Result {
         let (w, h) = t.split_once('x')?;
         Some([w.parse().ok()?, h.parse().ok()?])
     });
-    let window = ViewportBuilder::default()
-        .with_decorations(false)
+    let window = kit::frame(ViewportBuilder::default())
         .with_inner_size(size.unwrap_or(if is_small { [420.0, 318.0] } else { [960.0, 620.0] }));
     eframe::run_native(
-        "Swath demo",
+        TITLE,
         eframe::NativeOptions { viewport: window, persist_window: false, ..Default::default() },
         Box::new(move |cc| {
             kit::install(&cc.egui_ctx);

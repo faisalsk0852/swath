@@ -1,9 +1,9 @@
 // Makes a version of Swath ready for GitHub. Uploads nothing.
 //   node tools/release.mjs key   makes the owner's key, once, and prints the half for app/src/update.rs
-//   node tools/release.mjs       packs dist/Swath into release/ and signs it
+//   node tools/release.mjs       packs dist/Swath into release/ and signs it, and the Mac's files when they are in dist/
 import { execFileSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,13 +17,21 @@ function half(key) {
   return Buffer.concat([x, y].map((n) => Buffer.from(n, 'base64url'))).toString('hex');
 }
 
+/** Writes the signature beside a file. */
+function seal(file) {
+  const data = readFileSync(file);
+  const signature = sign('sha256', data, { key, dsaEncoding: 'ieee-p1363' });
+  if (!verify('sha256', data, { key: createPublicKey(key), dsaEncoding: 'ieee-p1363' }, signature)) throw Error('The signature is wrong.');
+  writeFileSync(`${file}.sig`, signature.toString('hex') + '\n');
+}
+
 if (process.argv[2] === 'key') {
   if (existsSync(KEY)) throw Error(`There is a key already: ${KEY}. Everybody's Swath trusts only that one.`);
   mkdirSync(join(KEY, '..'), { recursive: true });
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   writeFileSync(KEY, privateKey.export({ type: 'pkcs8', format: 'pem' }), { flag: 'wx', mode: 0o600 });
   console.log(`The key is in ${KEY}. Keep a copy in a safe place and never upload it.`);
-  console.log(`Without it no update reaches the people who have Swath.\n\nKEY in app/src/update.rs:\n${half(privateKey)}`);
+  console.log(`Without it no update reaches the people who have Swath.\n\nKEY in app/src/update.rs, and key in tools/mac/install.sh:\n${half(privateKey)}`);
   process.exit();
 }
 
@@ -45,9 +53,20 @@ const zip = join(out, `Swath-${version}.zip`);
 // The tar of Windows writes zip files too. Only what belongs to a version, not what an update has left.
 const parts = ['swath.exe', 'swath-host.exe', 'extension', 'START.md'].map((p) => `Swath/${p}`);
 execFileSync('C:/Windows/System32/tar.exe', ['-a', '-cf', zip, '-C', join(root, 'dist'), ...parts]);
-const data = readFileSync(zip);
-const signature = sign('sha256', data, { key, dsaEncoding: 'ieee-p1363' });
-if (!verify('sha256', data, { key: createPublicKey(key), dsaEncoding: 'ieee-p1363' }, signature)) throw Error('The signature is wrong.');
-writeFileSync(`${zip}.sig`, signature.toString('hex') + '\n');
-console.log(`release/Swath-${version}.zip and .sig are ready.
-At GitHub: "Draft a new release", tag v${version}, both files, and the news as a list with "- " in front of each line.`);
+seal(zip);
+
+// Built on a Mac, see tools/mac/bundle.sh and dmg.sh. Only the zip needs a signature: updates and install.sh load it.
+const [mac, dmg] = [`Swath-${version}-mac.zip`, `Swath-${version}.dmg`];
+const forMac = existsSync(join(root, 'dist', mac));
+if (forMac) {
+  const inside = (path) => execFileSync('C:/Windows/System32/tar.exe', ['-xOf', join(root, 'dist', mac), `Swath.app/Contents/${path}`], { encoding: 'utf8' });
+  if (!inside('Info.plist').includes(`<string>${version}</string>`)) throw Error(`dist/${mac} holds another version.`);
+  for (const b of ['chromium', 'firefox'])
+    if (JSON.parse(inside(`Resources/extension/${b}/manifest.json`)).version !== version) throw Error(`The extension for ${b} in dist/${mac} has another version.`);
+  if (!process.env.SWATH_RELEASE_KEY && !read('tools/mac/install.sh').includes(`key='${half(key)}'`)) throw Error('key in tools/mac/install.sh belongs to another key.');
+  copyFileSync(join(root, 'dist', mac), join(out, mac));
+  seal(join(out, mac));
+  if (existsSync(join(root, 'dist', dmg))) copyFileSync(join(root, 'dist', dmg), join(out, dmg));
+}
+console.log(`release/Swath-${version}.zip and .sig are ready${forMac ? ', and the files for the Mac' : ''}.
+At GitHub: "Draft a new release", tag v${version}, ${forMac ? 'all files in release/' : 'both files'}, and the news as a list with "- " in front of each line.`);

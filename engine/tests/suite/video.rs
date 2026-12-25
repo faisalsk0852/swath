@@ -1,14 +1,18 @@
-//! Videos that come in pieces: docs/VIDEO.md. The video is real, so that joining it is real too.
+//! Videos that come in pieces: docs/VIDEO.md. On Windows the video is real, so that joining it is real too; on the
+//! Mac it is noise under the right headers.
 use crate::{rig::*, server::*};
 use std::{
     fs,
     path::{Path, PathBuf},
+    process,
     sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
 use swath_core::*;
 use swath_engine::hooks;
+#[cfg(not(windows))]
+use swath_media::clips::contents as content;
 use swath_media::{self as media, clips};
 
 const KB: usize = 1000;
@@ -84,6 +88,7 @@ fn asked(s: &Server, dir: &str, count: usize) -> Vec<usize> {
 }
 
 /// All pictures and all sound of a video, as far as it has them.
+#[cfg(windows)]
 fn content(video: &Path) -> Vec<Vec<Vec<u8>>> {
     let sound_only = video.extension().is_some_and(|e| e == "m4a");
     let kinds = [clips::PICTURE, clips::SOUND].into_iter().skip(sound_only as usize);
@@ -170,7 +175,13 @@ fn starts_with_the_best_quality_and_waits_for_the_answer() {
     rig.send(Command::Save { id, dir: d.dir.clone(), name: None });
     let d = finish(&rig, id, &[high]);
     assert_eq!(d.path(), rig.dl().join("Video").join("A talk 1-2.mp4"));
-    assert!(fs::read_to_string(format!("{}:Zone.Identifier", d.path().display())).unwrap().contains("ZoneId=3"));
+    // The mark of files from the internet
+    let marked = if cfg!(windows) {
+        fs::read_to_string(format!("{}:Zone.Identifier", d.path().display())).unwrap().contains("ZoneId=3")
+    } else {
+        process::Command::new("xattr").args(["-p", "com.apple.quarantine"]).arg(d.path()).status().unwrap().success()
+    };
+    assert!(marked);
     assert_eq!(asked(&s, "/v/high", 12), [1; 12]);
     assert_eq!(asked(&s, "/v/low", 12), [0; 12]);
     let hit = &s.hits("/v/high/3.ts")[0].req;
@@ -415,9 +426,10 @@ fn words_are_not_a_video() {
 #[test]
 fn breaks_in_the_clock_are_kept() {
     let (s, mut rig) = (Server::new(), Rig::new());
-    let pieces = cut(6, 0);
+    // Whole ones, for a break never comes in the middle of a picture.
+    let pieces = clips::ts_pieces();
     let plain = quality(&s, "/v", &pieces, MB / 10);
-    let text = list((0..6).map(|n| format!("{n}.ts")));
+    let text = list((0..5).map(|n| format!("{n}.ts")));
     let broken = text.replace("#EXTINF:0.500,\n3.ts", "#EXT-X-DISCONTINUITY\n#EXTINF:0.500,\n3.ts");
     s.file(&plain, &File::of(broken));
     let id = offer(&rig, &s.url(&plain));

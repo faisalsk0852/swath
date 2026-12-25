@@ -43,18 +43,24 @@ impl Engine {
     }
 }
 
+/// What a version is called on this system. Each system has its own file.
+fn zip_name(version: &str) -> String {
+    format!("Swath-{version}{}.zip", if cfg!(target_os = "macos") { "-mac" } else { "" })
+}
+
 /// From GitHub's answer. None when the two files of a version are not there.
 fn release(body: &[u8]) -> Option<Release> {
     let v: Value = serde_json::from_slice(body).ok()?;
     let version = v["tag_name"].as_str()?.trim_start_matches('v').to_owned();
     Release::parts(&version)?;
     let file = |name: String| v["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(&name));
-    let zip = file(format!("Swath-{version}.zip"))?;
+    let name = zip_name(&version);
+    let zip = file(name.clone())?;
     let link = |a: &Value| a["browser_download_url"].as_str().map(str::to_owned);
     Some(Release {
         size: zip["size"].as_u64()?,
         zip: link(zip)?,
-        signature: link(file(format!("Swath-{version}.zip.sig"))?)?,
+        signature: link(file(name + ".sig")?)?,
         notes: notes(v["body"].as_str().unwrap_or_default()),
         version,
     })
@@ -94,10 +100,13 @@ mod tests {
                 {{"name":"{name}.sig","size":1,"browser_download_url":"https://a.org/s"}}]}}"#
             )
         };
-        let r = release(answer("v0.2.0", "Swath-0.2.0.zip").as_bytes()).unwrap();
+        let r = release(answer("v0.2.0", &zip_name("0.2.0")).as_bytes()).unwrap();
         assert_eq!((r.version.as_str(), r.size, r.zip.as_str(), r.signature.as_str()), ("0.2.0", 12, "https://a.org/z", "https://a.org/s"));
         assert_eq!(r.notes, ["Faster x", "See the page now", "[ open"]);
-        for (tag, name) in [("0.2", "Swath-0.2.zip"), ("v0.2.0", "Swath-0.3.0.zip"), ("../x", "Swath-../x.zip")] {
+        let (ours, theirs) = ("Swath-0.2.0.zip", "Swath-0.2.0-mac.zip");
+        let (ours, theirs) = if cfg!(windows) { (ours, theirs) } else { (theirs, ours) };
+        assert_eq!(zip_name("0.2.0"), ours);
+        for (tag, name) in [("0.2", &*zip_name("0.2")), ("v0.2.0", &zip_name("0.3.0")), ("../x", &zip_name("../x")), ("v0.2.0", theirs)] {
             assert!(release(answer(tag, name).as_bytes()).is_none(), "{tag}");
         }
         assert!(release(b"<html>").is_none());

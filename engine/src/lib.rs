@@ -11,6 +11,10 @@ mod job;
 mod limit;
 mod manager;
 mod names;
+// The same functions with the same names in both files, so that nobody else has to ask which system this is.
+#[cfg_attr(windows, path = "os/windows.rs")]
+#[cfg_attr(target_os = "macos", path = "os/mac.rs")]
+mod os;
 mod post;
 mod ramp;
 mod store;
@@ -56,6 +60,7 @@ impl Engine {
     /// An error when they are there but cannot be read; nothing is overwritten then.
     /// `wake` is called when the snapshot changed, at most 10 times a second.
     pub fn start(data_dir: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> io::Result<Engine> {
+        os::more_files();
         fs::create_dir_all(&data_dir)?;
         let (core, first) = Core::load(data_dir)?;
         let rt = runtime::Builder::new_multi_thread()

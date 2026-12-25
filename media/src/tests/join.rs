@@ -1,49 +1,11 @@
 //! `join` with real media, checked by what Windows reads and shows of the joined file.
-use crate::{Error, clips::*, join, join_unless, mark::Mark};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::{
-        OnceLock,
-        atomic::{AtomicU32, Ordering},
-    },
-};
+use super::*;
+use crate::mark::Mark;
+use std::{path::Path, sync::OnceLock};
 use windows::{
     Win32::{Media::MediaFoundation::*, System::Com::StructuredStorage::PROPVARIANT},
     core::GUID,
 };
-
-pub struct Dir(pub PathBuf);
-
-impl Dir {
-    pub fn new() -> Dir {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!("swath-media-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        fs::create_dir_all(&dir).unwrap();
-        Dir(dir)
-    }
-
-    /// Names say nothing about the content, and have characters that mean something in an address.
-    pub fn join(&self, tracks: &[Vec<u8>], name: &str) -> Result<PathBuf, Error> {
-        let out = self.0.join(name);
-        let save = |(i, t): (usize, &Vec<u8>)| {
-            let p = self.0.join(format!("50% #{i} ü.part"));
-            fs::write(&p, t).unwrap();
-            p
-        };
-        let tracks: Vec<_> = tracks.iter().enumerate().map(save).collect();
-        let _ = fs::remove_file(&out);
-        let result = join(&tracks, &out);
-        assert_eq!(out.exists(), result.is_ok(), "{result:?}");
-        result.map(|_| out)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 /// The pictures (time, checksum) from `from` on, as a player would show them.
 fn play(path: &Path, from: i64) -> Vec<(i64, u64)> {
@@ -128,8 +90,6 @@ pub fn check(out: &Path, streams: &[usize], late: i64) {
         assert!(shown.ends_with(&later), "other pictures after seeking");
     }
 }
-
-pub const BOTH: &[usize] = &[PICTURE, SOUND];
 
 fn ts(streams: &[usize], start: impl Fn(u32) -> i64, cut: bool) -> Vec<u8> {
     (0..SECONDS).flat_map(|n| clip().ts_piece(streams, n, start(n), cut)).collect()
@@ -367,89 +327,20 @@ fn h265() {
     }
 }
 
+/// What stands in for the clip where nothing encodes one: noise under the right headers.
 #[test]
-fn gives_up_when_told() {
-    let dir = Dir::new();
-    let (from, out) = (dir.0.join("a"), dir.0.join("b.mp4"));
-    fs::write(&from, ts_pieces().concat()).unwrap();
-    let asked = std::cell::Cell::new(0);
-    let stop = || {
-        asked.set(asked.get() + 1);
-        asked.get() > 100
-    };
-    let e = join_unless(&stop, &[from], &out).unwrap_err();
-    assert!(matches!(e, Error::Io(e) if e.kind() == std::io::ErrorKind::Interrupted));
-    assert!(!out.exists());
-}
-
-#[test]
-fn refuses_what_it_cannot_join() {
-    let dir = Dir::new();
-    let both = mp4_pieces(BOTH);
-    let fails = |data: Vec<u8>, name: &str| dir.join(&[data], name).unwrap_err();
-    assert!(matches!(fails(vec![], "a.mp4"), Error::NotMedia | Error::Unsupported(_)));
-    assert!(matches!(fails(b"<!doctype html><title>Sign in</title>".repeat(50), "a.mp4"), Error::NotMedia));
-    assert!(matches!(fails(both[1..].concat(), "a.mp4"), Error::Unsupported(_)));
-    assert!(matches!(fails(mp4_pieces(&[PICTURE]).concat(), "a.m4a"), Error::Unsupported(_)));
-    assert!(matches!(join(&[], &dir.0.join("a.mp4")), Err(Error::NotMedia)));
-    assert!(matches!(join(&[dir.0.join("missing")], &dir.0.join("a.mp4")), Err(Error::Io(_))));
-
-    let with = |old: &[u8], new: &[u8]| {
-        let mut data = both.concat();
-        let at = data.windows(4).position(|w| w == old).unwrap();
-        data[at..at + 4].copy_from_slice(new);
-        data
-    };
-    assert!(matches!(fails(with(b"avc1", b"encv"), "a.mp4"), Error::Protected));
-    // Never a file that silently lacks its picture or its sound.
-    assert!(matches!(fails(with(b"avc1", b"vp08"), "a.mp4"), Error::Unsupported(_)));
-    // These have a place in MP4, and are copied as they are.
-    for name in [b"vp09", b"av01"] {
-        dir.join(&[with(b"avc1", name)], "a.mp4").unwrap();
-    }
-    assert!(matches!(fails(with(b"mp4a", b"ec-3"), "a.mp4"), Error::Unsupported(_)));
-}
-
-/// Broken input may give an error or a file with holes, but never a panic or a half written file.
-#[test]
-fn survives_broken_input() {
-    let dir = Dir::new();
-    let mut seed = 1u64;
-    let mut random = |n: usize| {
-        seed = seed.wrapping_mul(0x5851F42D4C957F2D).wrapping_add(0x14057B7EF767814F);
-        (seed >> 33) as usize % n
-    };
-    // Packets that say they are shorter than their own header.
-    let mut short = ts_pieces().concat();
-    for at in 0..short.len() - 6 {
-        if short[at..at + 4] == [0, 0, 1, 0xE0] {
-            short[at + 5] = 1;
-        }
-    }
-    let _ = dir.join(&[short], "a.mp4");
-    let sound = clip().samples[SOUND].iter().flat_map(|s| adts(&s.data)).collect();
-    for good in [ts_pieces().concat(), mp4_pieces(BOTH).concat(), clip().file.clone(), sound] {
-        for round in 0..60 {
-            let mut bad = good.clone();
-            for _ in 0..1 + random(20) {
-                // Anywhere, at the start, or at the end, where whole files have their tables.
-                let at = match round % 4 {
-                    0 | 2 => random(bad.len()),
-                    1 => random(2000),
-                    _ => bad.len() - 1 - random(4000),
-                };
-                bad[at] = random(256) as u8;
-            }
-            if round % 3 == 0 {
-                bad.truncate(random(good.len()));
-            }
-            if round % 5 == 0 {
-                let at = random(bad.len().max(1)).min(bad.len());
-                bad.drain(at..(at + random(1000)).min(bad.len()));
-            }
-            if let Ok(out) = dir.join(&[bad], "a.mp4") {
-                // Broken times may leave holes, but not hours of silence.
-                assert!(fs::metadata(out).unwrap().len() < 10 << 20);
+fn a_made_up_clip() {
+    let (dir, clip) = (Dir::new(), made_up());
+    let ts = (0..SECONDS).flat_map(|n| clip.ts_piece(BOTH, n, 900_000, false)).collect();
+    for data in [ts, clip.file.clone()] {
+        let out = dir.join(&[data], "a.mp4").unwrap();
+        for &stream in BOTH {
+            let (r, n) = open_stream(&out, stream);
+            let (is, was) = (samples(&r, n), &clip.samples[stream]);
+            assert_eq!(is.len(), was.len());
+            for (a, b) in is.iter().zip(was) {
+                let same = if stream == SOUND { a.data == b.data } else { slices(a) == slices(b) };
+                assert!(same && a.key == b.key && (a.pts - b.pts).abs() <= SECOND / 1000, "{} {}", a.pts, b.pts);
             }
         }
     }

@@ -217,12 +217,14 @@ fn send(engine: &Engine, service: &str, topic: Topic, text: &str, files: &[Attac
         all.push(parts);
     }
     let kind = if topic == Topic::Idea { "idea" } else { "problem" };
-    let body = json!({ "kind": kind, "text": text, "swath": VERSION, "windows": win::version(), "files": all });
+    let body = json!({ "kind": kind, "text": text, "swath": VERSION, SYSTEM: win::version(), "files": all });
     let v = post("send", "application/json", body.to_string().into_bytes())?;
     let url = v["url"].as_str().filter(|u| u.starts_with("https://github.com/")).ok_or(NONSENSE)?;
     Ok((v["number"].as_u64().ok_or(NONSENSE)?, url.to_owned()))
 }
 
+/// The service names the system of the person by this.
+const SYSTEM: &str = if cfg!(windows) { "windows" } else { "macos" };
 const NONSENSE: &str = "The answer of the server makes no sense.";
 
 /// What the service said, or a sentence about why it did not work.
@@ -255,7 +257,7 @@ fn png(image: &ColorImage) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// For Windows' file dialog.
+/// For the file dialog of the system.
 pub fn endings() -> String {
     PICTURES.iter().chain(&VIDEOS).map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";")
 }

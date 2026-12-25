@@ -1,7 +1,7 @@
-//! File names that are safe on Windows, whatever a server, a browser or a person sends.
+//! File names that are safe on Windows and the Mac, whatever a server, a browser or a person sends.
 use std::path::Path;
 
-/// In UTF-16 units, as Windows counts. Leaves room for " (12)", ".swathpart" and the folder.
+/// See `units`; both systems end at 255. Leaves room for " (12)", ".swathpart" and, on Windows, the folder.
 const LONGEST: usize = 200;
 
 /// None when nothing usable is left.
@@ -18,7 +18,9 @@ pub fn clean(raw: &str) -> Option<String> {
         name += &ext;
     }
     let end = |c: char| c == '.' || c.is_whitespace();
-    let name = name.trim_start().trim_end_matches(end);
+    // On the Mac nobody would see a file whose name starts with a dot.
+    let start = |c: char| c.is_whitespace() || (cfg!(target_os = "macos") && c == '.');
+    let name = name.trim_start_matches(start).trim_end_matches(end);
     let stem = name.split('.').next()?.trim_end().to_uppercase();
     match name {
         "" => None,
@@ -53,8 +55,9 @@ fn reserved(stem: &str) -> bool {
         || port.is_some_and(|n| n.chars().count() == 1 && n.contains(|c: char| c.is_ascii_digit() || "¹²³".contains(c)))
 }
 
+/// How long a system thinks this is: bytes on the Mac, UTF-16 units on Windows.
 fn units(s: &str) -> usize {
-    s.encode_utf16().count()
+    if cfg!(target_os = "macos") { s.len() } else { s.encode_utf16().count() }
 }
 
 /// "name.ext", "name (1).ext", "name (2).ext" and so on.
@@ -104,6 +107,8 @@ mod tests {
             ("report.{645FF040-5081-101B-9F08-00AA002F954E}", Some("report.{645FF040-5081-101B-9F08-00AA002F954E}.download")),
             ("report {2}.pdf", Some("report {2}.pdf")),
             ("url", Some("url")),
+            (".env", Some(if cfg!(target_os = "macos") { "env" } else { ".env" })),
+            (" ..a.zip", Some(if cfg!(target_os = "macos") { "a.zip" } else { "..a.zip" })),
         ] {
             assert_eq!(clean(raw).as_deref(), want, "{raw:?}");
         }

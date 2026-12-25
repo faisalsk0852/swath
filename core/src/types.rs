@@ -149,7 +149,8 @@ impl Default for Settings {
             types: types.split_whitespace().map(Into::into).collect(),
             path: None,
         };
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+        let home = std::env::home_dir().unwrap_or_default();
+        let programs = if cfg!(target_os = "macos") { f("Apps", "dmg pkg") } else { f("Programs", "exe msi msix appx apk jar") };
         Self {
             theme: Theme::System,
             start_with_windows: false,
@@ -179,7 +180,7 @@ impl Default for Settings {
                 f("Documents", "pdf doc docx xls xlsx ppt pptx txt csv rtf odt ods epub"),
                 f("Images", "jpg jpeg png gif webp avif bmp svg tif tiff heic ico psd raw dng"),
                 f("Music", "mp3 flac wav m4a aac ogg opus wma"),
-                f("Programs", "exe msi msix appx apk jar"),
+                programs,
                 f("Video", "mp4 mkv mov webm avi wmv m4v ts"),
                 f(OTHER, ""),
             ],
@@ -384,7 +385,7 @@ pub enum Command {
     NewLink { id: Id, url: String },
     /// Remove from the list. A finished file stays on disk; a partial one is deleted.
     Remove(Id),
-    /// Remove from the list and send the file to the Recycle Bin.
+    /// Remove from the list and send the file to the Recycle Bin, or to the Trash of a Mac.
     Delete(Id),
     ClearFinished,
     SetSettings(Box<Settings>),

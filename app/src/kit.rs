@@ -1,17 +1,39 @@
 //! Colours, fonts and controls. Values come from docs/SPEC.md and the Figma page "Zen design".
 //! Signatures are fixed: both window files build against them.
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Event, EventFilter, FontFamily, FontId, Frame, Galley, Id, InnerResponse, Key,
-    LayerId, Layout, Margin, Order, Painter, Popup, Pos2, Rect, RectAlign, Response, Role, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, TextFormat,
-    TextStyle, Tooltip, Ui, UiBuilder, Vec2, WidgetInfo,
+    self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Event, EventFilter, FontFamily, FontId, FontTweak, Frame, Galley, Id, InnerResponse, Key,
+    LayerId, Layout, Margin, Modifiers, Order, Painter, Popup, Pos2, Rect, RectAlign, Response, Role, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, TextFormat,
+    TextStyle, Tooltip, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportId, WidgetInfo,
     emath::TSTransform,
-    epaint::{ClippedShape, RectShape},
+    epaint::{ClippedShape, RectShape, text::VariationCoords},
     layers::ShapeIdx,
     lerp, pos2,
     text::{ByteIndex, FontData, FontDefinitions, LayoutJob, LayoutSection, TextWrapping},
     vec2,
 };
-use std::{borrow::Cow, ops::RangeInclusive, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    ops::RangeInclusive,
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
+
+/// The look and the ways of the Mac. The demo has them on Windows too, with SWATH_LOOK=mac.
+pub fn is_mac() -> bool {
+    static LOOK: LazyLock<bool> = LazyLock::new(|| cfg!(feature = "demo") && std::env::var("SWATH_LOOK").is_ok_and(|l| l == "mac"));
+    cfg!(target_os = "macos") || *LOOK
+}
+
+/// For the few places where the two differ. Words are in `words::here`.
+pub fn either<T>(windows: T, mac: T) -> T {
+    if is_mac() { mac } else { windows }
+}
+
+/// The key that shortcuts have.
+pub fn command() -> Modifiers {
+    either(Modifiers::CTRL, Modifiers::COMMAND)
+}
 
 #[derive(Clone, Copy)]
 pub struct Colors {
@@ -463,7 +485,8 @@ pub fn unfold<R>(ctx: &Context, id: Id, place: Rect, shown: Option<InnerResponse
     Some(shown.inner)
 }
 
-/// Text styles from Figma: Title is Constantia 24/32, the rest Segoe UI.
+/// Text styles from Figma: Title is Constantia 24/32, the rest Segoe UI. On the Mac New York and San Francisco, which
+/// is larger, so it gets one point less in lines of the same height.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Font {
     Title,         // 24/32 Constantia
@@ -486,15 +509,15 @@ impl Font {
     pub fn id(self) -> FontId {
         let (size, family) = match self {
             Font::Title => (24.0, TITLE),
-            Font::Heading => (20.0, STRONG),
-            Font::BodyStrong => (14.0, STRONG),
-            Font::CaptionStrong => (12.0, STRONG),
+            Font::Heading => (either(20.0, 19.0), STRONG),
+            Font::BodyStrong => (either(14.0, 13.0), STRONG),
+            Font::CaptionStrong => (either(12.0, 11.0), STRONG),
             Font::Icon => (16.0, ICONS),
             Font::IconCaption => (13.0, ICONS),
             Font::IconMiddle => (12.0, ICONS),
             Font::IconSmall => (10.0, ICONS),
-            Font::Body => return FontId::proportional(14.0),
-            Font::Caption => return FontId::proportional(12.0),
+            Font::Body => return FontId::proportional(either(14.0, 13.0)),
+            Font::Caption => return FontId::proportional(either(12.0, 11.0)),
         };
         FontId::new(size, FontFamily::Name(family.into()))
     }
@@ -508,9 +531,21 @@ impl Font {
             Font::IconMiddle | Font::IconSmall => 12.0,
         }
     }
+
+    /// The size of Apple's symbol in the same place.
+    #[cfg(target_os = "macos")]
+    fn points(self) -> Option<f32> {
+        match self {
+            Font::Icon => Some(14.0),
+            Font::IconCaption => Some(12.0),
+            Font::IconMiddle => Some(11.0),
+            Font::IconSmall => Some(10.0),
+            _ => None,
+        }
+    }
 }
 
-/// Segoe Fluent Icons.
+/// Segoe Fluent Icons. On the Mac Apple's symbols take their place, see `apple`.
 pub mod icon {
     pub const TO_TRAY: &str = "\u{E90E}";
     pub const MINIMISE: &str = "\u{E921}";
@@ -555,6 +590,53 @@ pub mod icon {
     pub const ROUND: &str = "\u{E895}";
     pub const WARNING: &str = "\u{E7BA}";
     pub const ATTACH: &str = "\u{E723}";
+
+    /// What Apple calls the same picture. All of them are in macOS 13.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn apple(glyph: &str) -> Option<&'static str> {
+        Some(match glyph {
+            TO_TRAY => "arrow.up.to.line",
+            CLOSE | REMOVE => "xmark",
+            PAUSE => "pause.fill",
+            PLAY => "play.fill",
+            MORE => "ellipsis",
+            DOWN => "chevron.down",
+            RIGHT => "chevron.right",
+            FOLDER | OPEN_FOLDER => "folder",
+            ALL => "list.bullet",
+            ACTIVE => "arrow.down",
+            DONE => "checkmark",
+            ZIP => "doc.zipper",
+            DOCUMENT => "doc",
+            IMAGE => "photo",
+            MUSIC => "music.note",
+            PROGRAM => "square.grid.2x2",
+            VIDEO => "video",
+            ADD => "plus",
+            LESS => "minus",
+            SETTINGS => "gearshape",
+            LINK => "link",
+            SEARCH => "magnifyingglass",
+            BACK => "arrow.left",
+            SPEED => "gauge.medium",
+            GLOBE => "globe",
+            BOLT => "bolt",
+            LIGHT => "sun.max",
+            DARK => "moon",
+            SYSTEM => "display",
+            DELETE => "trash",
+            COPY => "doc.on.doc",
+            FIRST => "arrow.up",
+            PIECE => "puzzlepiece.extension",
+            GRIP => "line.3.horizontal",
+            INFO => "info.circle",
+            ROUND => "arrow.triangle.2.circlepath",
+            WARNING => "exclamationmark.triangle",
+            ATTACH => "paperclip",
+            // The Mac's windows have their own buttons.
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -567,26 +649,42 @@ pub enum Kind {
     Quiet,
 }
 
-/// Loads the Windows fonts and sets spacing, focus ring and both themes. Call once.
+/// Loads the fonts of the system and sets spacing, focus ring and both themes. Call once.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     // The fonts that come with egui stay last, so a missing file only changes the look.
     let last = fonts.families[&FontFamily::Proportional].clone();
-    let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into())).join("Fonts");
-    for (family, files) in [
-        (FontFamily::Proportional, ["segoeui.ttf", "segoeui.ttf"]),
-        (FontFamily::Name(STRONG.into()), ["seguisb.ttf", "segoeui.ttf"]),
-        (FontFamily::Name(TITLE.into()), ["constan.ttf", "segoeui.ttf"]),
+    // Each file with its weight and size, for one that has them all inside.
+    // shortcut: without the spacing that Apple gives each size, when small words look too tight or too loose.
+    let one = |file| (file, 0.0, 0.0);
+    let (dir, files) = if cfg!(target_os = "macos") {
+        let (text, strong) = (("SFNS.ttf", 400.0, 17.0), ("SFNS.ttf", 600.0, 17.0));
+        // For the keys, such as \u{232B}, should the first one lack them.
+        let keys = one("Apple Symbols.ttf");
+        // The symbols are pictures, but egui wants a font for every name.
+        (PathBuf::from("/System/Library/Fonts"), [vec![text, keys], vec![strong, text, keys], vec![("NewYork.ttf", 400.0, 24.0), text], vec![text]])
+    } else {
+        let text = one("segoeui.ttf");
         // Windows 10 has the same symbols in segmdl2.ttf.
-        (FontFamily::Name(ICONS.into()), ["SegoeIcons.ttf", "segmdl2.ttf"]),
-    ] {
+        let icons = vec![one("SegoeIcons.ttf"), one("segmdl2.ttf")];
+        let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into())).join("Fonts");
+        let mut all = [vec![text], vec![one("seguisb.ttf"), text], vec![one("constan.ttf"), text], icons];
+        if is_mac() {
+            all.iter_mut().for_each(|f| f.push(one("seguisym.ttf")));
+        }
+        (dir, all)
+    };
+    let mut read = HashMap::new();
+    let families = [FontFamily::Proportional].into_iter().chain([STRONG, TITLE, ICONS].map(|n| FontFamily::Name(n.into())));
+    for (family, files) in families.zip(files) {
         let mut names = Vec::new();
-        for f in files {
-            if !fonts.font_data.contains_key(f) {
-                let Ok(bytes) = std::fs::read(dir.join(f)) else { continue };
-                fonts.font_data.insert(f.into(), Arc::new(FontData::from_owned(bytes)));
-            }
-            names.push(f.to_string());
+        for (file, weight, size) in files {
+            let bytes = read.entry(file).or_insert_with(|| Some(FontData::from_owned(std::fs::read(dir.join(file)).ok()?)));
+            let Some(font) = bytes.clone() else { continue };
+            let name = format!("{file} {weight}");
+            let coords = if weight > 0.0 { VariationCoords::new([(b"wght", weight), (b"opsz", size)]) } else { Default::default() };
+            fonts.font_data.insert(name.clone(), Arc::new(font.tweak(FontTweak { coords, ..Default::default() })));
+            names.push(name);
         }
         names.dedup();
         names.extend(last.iter().cloned());
@@ -722,8 +820,35 @@ fn visual_order(s: &str) -> Vec<&str> {
     out
 }
 
+/// One of Apple's symbols in place of a glyph of `icon`. None: these are words.
+#[cfg(target_os = "macos")]
+fn apple(ui: &Ui, at: Pos2, align: Align2, glyph: &str, font: Font, color: Color32) -> Option<Rect> {
+    let points = font.points()?;
+    let (ctx, scale) = (ui.ctx(), ui.ctx().pixels_per_point());
+    let id = Id::unique(("apple", glyph, points as u32, scale.to_bits()));
+    let known = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id));
+    let texture = known.unwrap_or_else(|| {
+        let picture = icon::apple(glyph).and_then(|name| crate::win::symbol(name, points, scale, glyph == icon::MORE));
+        let new = picture.map(|p| ctx.load_texture("symbol", p, egui::TextureOptions::LINEAR));
+        ctx.data_mut(|d| d.insert_temp(id, new.clone()));
+        new
+    });
+    // One that is missing leaves its place empty.
+    let size = texture.as_ref().map_or(Vec2::ZERO, |t| t.resolution_vec2() / scale);
+    let corner = align.anchor_size(at, size).min;
+    let rect = Rect::from_min_size(pos2((corner.x * scale).round() / scale, (corner.y * scale).round() / scale), size);
+    if let Some(t) = texture {
+        ui.painter().image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), color);
+    }
+    Some(rect)
+}
+
 /// Draws one line at a fixed place, for screens that lay themselves out. Returns its rectangle.
 pub fn put(ui: &Ui, at: Pos2, align: Align2, s: &str, font: Font, color: Color32) -> Rect {
+    #[cfg(target_os = "macos")]
+    if let Some(rect) = apple(ui, at, align, s, font, color) {
+        return rect;
+    }
     let g = galley(ui, s, font, color, f32::INFINITY, false);
     let rect = align.anchor_size(at, g.size());
     ui.painter().galley(rect.min, g, color);
@@ -738,6 +863,12 @@ fn label(ui: &mut Ui, s: &str, g: Arc<Galley>, color: Color32) -> Response {
 }
 
 pub fn text(ui: &mut Ui, s: &str, font: Font, color: Color32) -> Response {
+    #[cfg(target_os = "macos")]
+    if font.points().is_some() {
+        let (rect, r) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        apple(ui, rect.center(), Align2::CENTER_CENTER, s, font, color);
+        return r;
+    }
     let g = galley(ui, s, font, color, ui.available_width(), false);
     label(ui, s, g, color)
 }
@@ -902,14 +1033,14 @@ fn steps_id() -> Id {
     Id::unique("steps while held")
 }
 
-/// Call it before anything is drawn. Enter, Space and Delete do their work once while they are held down,
+/// Call it before anything is drawn. Enter, Space, Delete and Backspace do their work once while they are held down,
 /// except in a text and on a control that steps.
 pub fn no_repeats(ctx: &Context) {
     let focus = ctx.memory(|m| m.focused());
     if ctx.text_edit_focused() || focus.is_some() && focus == ctx.data(|d| d.get_temp(steps_id())) {
         return;
     }
-    let again = |e: &Event| matches!(e, Event::Key { key: Key::Enter | Key::Space | Key::Delete, repeat: true, pressed: true, .. });
+    let again = |e: &Event| matches!(e, Event::Key { key: Key::Enter | Key::Space | Key::Delete | Key::Backspace, repeat: true, pressed: true, .. });
     ctx.input_mut(|i| i.events.retain(|e| !again(e)));
 }
 
@@ -1387,8 +1518,50 @@ pub fn drag_area(ui: &Ui, rect: Rect, name: &str) -> Response {
     r
 }
 
+/// Windows gets no frame from the system, because ours is drawn. On the Mac the window keeps its real one below our
+/// content, with its buttons on top, see `lights`.
+pub fn frame(b: ViewportBuilder) -> ViewportBuilder {
+    match cfg!(target_os = "macos") {
+        true => b.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false),
+        false => b.with_decorations(false),
+    }
+}
+
+/// The red, yellow and green button of a Mac window: where the first one begins, their middle, and whether the other
+/// two can be pressed.
+#[derive(Clone, Copy)]
+pub struct Lights {
+    pub left: f32,
+    pub middle: f32,
+    pub minimise: bool,
+    pub zoom: bool,
+}
+
+fn lights_id(window: ViewportId) -> Id {
+    Id::unique(("lights", window))
+}
+
+/// What this window has said about its buttons.
+#[cfg(target_os = "macos")]
+pub fn lights_of(ctx: &Context, window: ViewportId) -> Option<Lights> {
+    ctx.data(|d| d.get_temp(lights_id(window)))
+}
+
+/// Says where the real buttons go. Elsewhere it draws them, for pictures of the demo.
+pub fn lights(ui: &Ui, l: Lights) {
+    let id = lights_id(ui.ctx().viewport_id());
+    ui.data_mut(|d| d.insert_temp(id, l));
+    if !cfg!(target_os = "macos") {
+        let off = colors(ui.ctx()).line;
+        for (i, (on, color)) in [(true, c(0xFF5F57)), (l.minimise, c(0xFEBC2E)), (l.zoom, c(0x28C840))].into_iter().enumerate() {
+            ui.painter().circle_filled(pos2(l.left + 6.0 + 20.0 * i as f32, l.middle), 6.0, if on { color } else { off });
+        }
+    }
+}
+
 /// Frame of the small windows (420 wide): shell, title line "Swath  <from>", close button, canvas.
 /// `tools` are more buttons before the close button, each a symbol and a name. `close`: the hint on that one.
+/// The Mac closes and minimises with its own buttons, so only the rest of the tools is drawn there.
 /// Tab comes to them after what `add` draws, and to the close button last: it may delete a download.
 /// Some(0): the person closed it. Some(1): the first of the tools was pressed.
 pub fn small_window(ui: &mut Ui, from: &str, tools: &[(&str, &str)], close: &str, add: impl FnOnce(&mut Ui)) -> Option<usize> {
@@ -1397,11 +1570,18 @@ pub fn small_window(ui: &mut Ui, from: &str, tools: &[(&str, &str)], close: &str
     ui.painter().rect_filled(all, 0.0, c.shell);
     let bar = Rect::from_min_size(all.min + vec2(9.0, 5.0), vec2(all.width() - 18.0, 32.0));
     drag_area(ui, Rect::from_min_max(all.min, pos2(all.right(), bar.bottom())), "title bar");
-    let wide = 40.0 * (tools.len() + 1) as f32;
+    let mac = is_mac();
+    if mac {
+        let minimise = tools.iter().any(|t| t.0 == icon::MINIMISE);
+        lights(ui, Lights { left: all.left() + 15.0, middle: bar.center().y, minimise, zoom: false });
+    }
+    let drawn = |glyph: &str| !(mac && [icon::MINIMISE, icon::CLOSE].contains(&glyph));
+    let wide = 40.0 * (tools.iter().filter(|t| drawn(t.0)).count() + usize::from(drawn(icon::CLOSE))) as f32;
     ui.scope_builder(UiBuilder::new().max_rect(bar).layout(Layout::left_to_right(Align::Center)), |ui| {
         surface(ui, c.shell);
-        mark(ui, bar.min + vec2(8.0, 10.0), 12.0);
-        ui.add_space(28.0);
+        let left = either(8.0, 76.0);
+        mark(ui, bar.min + vec2(left, 10.0), 12.0);
+        ui.add_space(left + 20.0);
         text(ui, "Swath", Font::CaptionStrong, c.text);
         text_cut(ui, from, Font::Caption, c.text_2, ui.available_width() - wide);
     });
@@ -1417,7 +1597,7 @@ pub fn small_window(ui: &mut Ui, from: &str, tools: &[(&str, &str)], close: &str
         surface(ui, c.shell);
         ui.spacing_mut().item_spacing.x = 8.0;
         // By name, or one button would turn into another when the tools come and go.
-        let mut button = |glyph, name, hint| ui.push_id(name, |ui| icon_button_with(ui, glyph, name, hint)).inner.clicked();
+        let mut button = |glyph, name, hint| drawn(glyph) && ui.push_id(name, |ui| icon_button_with(ui, glyph, name, hint)).inner.clicked();
         for (i, (glyph, name)) in tools.iter().enumerate() {
             if button(glyph, name, name) {
                 pressed = Some(i + 1);
@@ -1509,6 +1689,32 @@ mod tests {
         assert_eq!(drawn(&p, 1.0), p);
         assert_eq!(drawn(&p, 0.2), [pos2(0.0, 0.0), pos2(2.0, 0.0)]);
         assert_eq!(drawn(&p, 0.7), [pos2(0.0, 0.0), pos2(4.0, 0.0), pos2(4.0, 3.0)]);
+    }
+
+    /// On the Mac both weights come out of one file.
+    #[test]
+    fn strong_words_are_wider() {
+        let ctx = Context::default();
+        install(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let wide = |font| galley(ui, "Downloads carry on", font, Color32::BLACK, f32::INFINITY, false).size();
+            for (font, strong) in [(Font::Body, Font::BodyStrong), (Font::Caption, Font::CaptionStrong)] {
+                assert!(wide(strong).x > wide(font).x, "{:?} {:?}", wide(strong), wide(font));
+                assert_eq!(wide(strong).y, wide(font).y);
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn apple_has_a_picture_for_every_symbol() {
+        let pages = crate::settings_pages::Page::ALL.map(|p| p.2);
+        let folders = swath_core::Settings::default().folders;
+        let used = [icon::TO_TRAY, icon::MORE, icon::PAUSE, icon::PLAY, icon::DONE, icon::RIGHT, icon::DOWN, icon::DELETE, icon::GRIP, icon::PIECE];
+        for glyph in pages.into_iter().chain(folders.iter().map(crate::words::symbol)).chain(used) {
+            assert!(icon::apple(glyph).is_some(), "{glyph:?}");
+        }
+        assert_eq!(icon::apple(icon::MINIMISE), None, "the window has its own button");
     }
 
     /// Frames of one switch at 60 per second. `at` gets the value of the knob.

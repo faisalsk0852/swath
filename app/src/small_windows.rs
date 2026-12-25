@@ -4,7 +4,8 @@ use crate::{
     kit::{self, Font, Kind, icon, motion},
     main_window::way_on,
     shared::{Engine, Shared},
-    win, words,
+    win,
+    words::{self, here, here_with},
 };
 use eframe::egui::{
     Align2, Color32, ColorImage, Context, CursorIcon, Event, EventFilter, FocusDirection, Frame, Id as UiId, Key, KeyboardShortcut, Modifiers, PointerButton,
@@ -675,7 +676,7 @@ fn progress(ui: &mut Ui, d: &Download, sure: &mut bool, has_tray: bool, g: &mut 
     };
     let (_, esc) = keys(ui);
     let mut step = Step::Stay;
-    let tools = [(icon::TO_TRAY, "Minimise to tray"), (icon::MINIMISE, "Minimise")];
+    let tools = [(icon::TO_TRAY, here("Minimise to tray")), (icon::MINIMISE, "Minimise")];
     let tools = if has_tray { &tools[..] } else { &tools[1..] };
     let goes_on = !matches!(d.state, State::Paused | State::Failed(_));
     let close = if goes_on { "Close. The download goes on." } else { "Close" };
@@ -946,7 +947,7 @@ fn finished(ui: &mut Ui, d: &Download, copy: &mut CopyButton, g: &mut Guard, s: 
             let button = |ui: &mut Ui, glyph, label, kind, width| {
                 kit::button_with(ui, glyph, label, kind, Font::BodyStrong, vec2(width, 40.0)).clicked()
             };
-            if button(ui, icon::OPEN_FOLDER, "Show in folder", Kind::Tone, 152.0) {
+            if button(ui, icon::OPEN_FOLDER, here("Show in folder"), Kind::Tone, 152.0) {
                 win::show_in_folder(&d.path());
                 open = false;
             }
@@ -1010,6 +1011,8 @@ pub struct Setup {
     pub pulls: bool,
     /// They have let go of it, which only Windows has noticed.
     pub let_go: bool,
+    /// They still have it in the hand. Only the Mac has to ask when that is over.
+    pub drags: bool,
 }
 
 impl Setup {
@@ -1154,7 +1157,7 @@ fn write(ui: &mut Ui, id: UiId, s: &mut Shared) -> bool {
                     f.add(&p);
                 }
                 if f.files.is_empty() {
-                    kit::text(ui, "Or press Ctrl+V", Font::Caption, c.text_2);
+                    kit::text(ui, here("Or press Ctrl+V"), Font::Caption, c.text_2);
                 }
             });
         }
@@ -1177,7 +1180,7 @@ fn write(ui: &mut Ui, id: UiId, s: &mut Shared) -> bool {
             Went::Failed(why) => _ = kit::text(ui, why, Font::Caption, c.failed),
             _ => {
                 kit::text(ui, "Your words are public on GitHub. Your files are not.", Font::Caption, c.text_2);
-                kit::text(ui, "Swath adds its version and that of Windows, nothing else.", Font::Caption, c.text_2);
+                kit::text(ui, here("Swath adds its version and that of Windows, nothing else."), Font::Caption, c.text_2);
             }
         }
     });
@@ -1287,13 +1290,13 @@ pub fn setup(ui: &mut Ui, w: &mut Setup, s: &mut Shared) -> bool {
             step(ui, 1, "Press Load Temporary Add-on", "Firefox shows the button on the page that just opened.", |_| ());
             let is_there = !failed || matches!(again.last, Some((win::Copying::Done, _)));
             let how = if is_there { "The file name is copied." } else { "Press Copy again first. The clipboard was busy." };
-            step(ui, 2, "Paste, then press Enter", how, |_| ());
+            step(ui, 2, here("Paste, then press Enter"), how, |_| ());
         } else {
             // The folder takes the place of the address.
             let how = if failed || again.pressed > 0.0 {
-                format!("Type {} in {name}, then press Enter.", x.paste)
+                here_with("Type {} in {}, then press Enter.", &[&x.paste, name])
             } else {
-                format!("In {name}, press Ctrl+V, then Enter. The address is copied.")
+                here_with("In {}, press Ctrl+V, then Enter. The address is copied.", &[name])
             };
             step(ui, 1, "Open the extensions page", &how, |_| ());
             let how = match x.browser {
@@ -1314,7 +1317,7 @@ pub fn setup(ui: &mut Ui, w: &mut Setup, s: &mut Shared) -> bool {
             let (about, label, text, width) = if firefox {
                 ("Firefox forgets Swath when it closes. Then connect it again.".into(), "Copy again", x.paste.clone(), 100.0)
             } else {
-                let about = format!("Cannot drag? Press Load unpacked in {name}, then paste the folder.");
+                let about = here_with("Cannot drag? Press Load unpacked in {}, then paste the folder.", &[name]);
                 (about, "Copy folder", x.folder.display().to_string(), 103.0)
             };
             let left = 370.0 - 12.0 - width;
@@ -2178,7 +2181,8 @@ mod tests {
         says(State::Failed(Why::ServerError(503)), true, &["Try again"]);
 
         // A server that cannot go on: Tab goes past Pause to the first button in the title bar.
-        for (can_resume, tabs) in [(true, 5), (false, 4)] {
+        // The Mac has its own buttons there.
+        for (can_resume, tabs) in kit::either([(true, 5), (false, 4)], [(true, 3), (false, 2)]) {
             let mut b = Bench::new("tabs");
             b.cards.run(d.id, Duration::ZERO);
             let d = Download { can_resume: Some(can_resume), ..d.clone() };
@@ -2249,7 +2253,8 @@ mod tests {
                 let d = Download { saved: true, state: state.clone(), ..unanswered() };
                 b.cards.run(d.id, Duration::ZERO);
                 let mut row = vec![];
-                for _ in 0..5 {
+                // The Mac's title bar has nothing for Tab, so it comes round earlier.
+                for _ in 0..kit::either(5, 3) {
                     b.press(&d, Key::Tab);
                     b.draw(&d, vec![]);
                     let r = b.ctx.memory(|m| m.focused()).and_then(|f| b.ctx.read_response(f)).unwrap().rect;
@@ -2521,6 +2526,7 @@ mod tests {
 
     #[test]
     fn the_setup_window_follows_the_extension() {
+        let paste = kit::either("Ctrl+V", "⌘V");
         let mut b = Bench::new("setup");
         let mut w = Setup::default();
         let new = |browser, paste: &str| {
@@ -2543,15 +2549,15 @@ mod tests {
             no.iter().for_each(|t| assert!(!said.contains(t), "{t:?}: {said}"));
         };
         b.s.setup = new("chrome", "chrome://extensions");
-        says(&mut b, &mut w, &["In Chrome, press Ctrl+V", "top right", "Swath for Chrome", "Copy folder"], &["is connected"]);
+        says(&mut b, &mut w, &[&here_with("In {}, press Ctrl+V, then Enter. The address is copied.", &["Chrome"]), "top right", "Swath for Chrome", "Copy folder"], &["is connected"]);
         assert!(!b.s.setup.as_ref().unwrap().fresh);
         // The clipboard was taken, or has the folder by now: the address is on the screen instead.
         w.first.last = Some((win::Copying::Locked, 0.0));
-        says(&mut b, &mut w, &["Type chrome://extensions in Chrome"], &["Ctrl+V"]);
+        says(&mut b, &mut w, &["Type chrome://extensions in Chrome"], &[paste]);
 
         // Connect for another browser takes the window over.
         b.s.setup = new("edge", "edge://extensions");
-        says(&mut b, &mut w, &["In Edge, press Ctrl+V", "bottom left", "Swath for Edge"], &["Chrome"]);
+        says(&mut b, &mut w, &[&here_with("In {}, press Ctrl+V, then Enter. The address is copied.", &["Edge"]), "bottom left", "Swath for Edge"], &["Chrome"]);
         b.s.setup.as_mut().unwrap().connected = true;
         says(&mut b, &mut w, &["Edge is connected", "If Edge asks, choose \"Not now\".", "Done"], &["Turn on"]);
 
@@ -2756,7 +2762,10 @@ mod tests {
             let main = place(&|r| r.bottom() == bottom && (r.right() - 395.0).abs() < 1.0);
             let cancel = place(&|r| r.bottom() == bottom && r.left() == 25.0);
             assert!(main < cancel, "{all:?}");
-            assert_eq!((cancel + 2, place(&is_close) + 1), (all.len(), all.len()), "{all:?}");
+            match kit::is_mac() {
+                true => assert_eq!(cancel + 1, all.len(), "the window has its own button: {all:?}"),
+                false => assert_eq!((cancel + 2, place(&is_close) + 1), (all.len(), all.len()), "{all:?}"),
+            }
         }
         // The other cards.
         let d = Download { id: 1, saved: true, ..unanswered() };
@@ -2766,7 +2775,7 @@ mod tests {
             if finished { b.cards.finish(&d, true, true, false) } else { b.cards.run(1, Duration::ZERO) }
             [0.0, 0.3, 1.0].into_iter().for_each(|at| _ = b.frame(at, vec![]));
             let all = stops(&mut b);
-            assert!(is_close(all.last().unwrap()) && all.iter().filter(|r| is_close(r)).count() == 1, "{all:?}");
+            assert_eq!((is_close(all.last().unwrap()), all.iter().filter(|r| is_close(r)).count()), kit::either((true, 1), (false, 0)), "{all:?}");
         }
     }
 
@@ -3046,7 +3055,7 @@ mod tests {
             show(b, vec![])
         };
         let (said, open) = both(&mut b, &mut show, vec![]);
-        let all = ["Suggest an idea", "What do you miss?", "Write it in your own words.", "Add a picture or video", "Or press Ctrl+V", "Your words are public on GitHub. Your files are not.", "Cancel", "Send"];
+        let all = ["Suggest an idea", "What do you miss?", "Write it in your own words.", "Add a picture or video", here("Or press Ctrl+V"), "Your words are public on GitHub. Your files are not.", "Cancel", "Send"];
         assert!(open && all.iter().all(|t| said.contains(t)), "{said}");
         // Nothing to send yet. The text box has the keyboard from the start, and Enter is a new line there.
         let click = |p: eframe::egui::Pos2| {
@@ -3061,7 +3070,7 @@ mod tests {
         assert_eq!(b.s.feedback.text, "A clock\nplease");
         // A screenshot comes with Ctrl+V and goes again.
         let (said, _) = both(&mut b, &mut show, vec![Event::PasteImage(ColorImage::filled([4, 4], Color32::RED).into())]);
-        assert!(said.contains("Screenshot ") && said.contains("Add another") && !said.contains("Ctrl+V"), "{said}");
+        assert!(said.contains("Screenshot ") && said.contains("Add another") && !said.contains(here("Or press Ctrl+V")), "{said}");
         b.s.feedback.files.clear();
         // The demo has no internet.
         both(&mut b, &mut show, vec![]);

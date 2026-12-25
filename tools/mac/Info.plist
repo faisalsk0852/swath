@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Swath</string>
+	<key>CFBundleExecutable</key>
+	<string>swath</string>
+	<key>CFBundleIconFile</key>
+	<string>Swath</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.swath</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Swath</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>MacOSX</string>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Swath shuts down this Mac when all downloads are done, if you choose that.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Swath saves downloads there when you choose a folder on your desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Swath saves downloads there when you choose a folder in Documents.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Swath saves your downloads there.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Swath needs this only for downloads from a device in your own network, such as a network drive or a router.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Swath saves downloads there when you choose a folder on a network drive.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Swath saves downloads there when you choose a folder on an external drive.</string>
+</dict>
+</plist>

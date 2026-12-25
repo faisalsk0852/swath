@@ -28,6 +28,10 @@ const ICON_GROUP: u16 = 14;
 const MANIFEST_TYPE: u16 = 24;
 
 fn main() {
+    // The Mac has its icon and all of this in the bundle, see tools/mac.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     let mut res = Vec::new();
     add(&mut res, 0, 0, &[]); // An empty first block marks the 32-bit format.
     let sizes = [16u32, 20, 24, 32, 40, 48, 64, 256];

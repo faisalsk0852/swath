@@ -1,5 +1,5 @@
 //! Requests, redirects and what the answers mean.
-use crate::names;
+use crate::{names, os};
 use percent_encoding::percent_decode_str;
 use reqwest::{
     Client, Response, Url,
@@ -13,7 +13,6 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use swath_core::{Request, Why};
-use windows_sys::Win32::{NetworkManagement::IpHelper::GetNetworkConnectivityHint, Networking::WinSock::*};
 
 const CONNECT: Duration = Duration::from_secs(15);
 const HEADERS: Duration = Duration::from_secs(30);
@@ -100,8 +99,7 @@ impl Who {
         let mut set = |name: HeaderName, v: &str| _ = HeaderValue::from_str(v).map(|v| h.insert(name, v));
         // Packed answers would break sizes and ranges.
         set(header::ACCEPT_ENCODING, "identity");
-        let own = concat!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Swath/", env!("CARGO_PKG_VERSION"));
-        set(header::USER_AGENT, self.user_agent.as_deref().unwrap_or(own));
+        set(header::USER_AGENT, self.user_agent.as_deref().unwrap_or(os::AGENT));
         if let Some(r) = self.referrer.as_ref().filter(|r| !downgrade(r, to)) {
             set(header::REFERER, &referer(r, to));
         }
@@ -222,7 +220,9 @@ pub struct Probe {
 pub struct Http(Client);
 
 impl Http {
-    // shortcut: Windows' proxy is read once at start, rebuild the client when someone changes proxies on the way.
+    // shortcut: the proxy of the system is read once at start, rebuild the client when someone changes proxies on the way.
+    // shortcut: on the Mac this speaks TLS 1.2 at most, the newest that Apple's Secure Transport knows. Take rustls
+    // when servers turn up that want 1.3.
     pub fn new() -> io::Result<Http> {
         let c = Client::builder()
             .http1_only()
@@ -446,28 +446,19 @@ pub fn fault(e: &reqwest::Error, url: &Url) -> Fault {
     let mut cause: Option<&(dyn Error + 'static)> = Some(e);
     let (mut code, mut insecure) = (None, false);
     while let Some(c) = cause {
-        // The library shows Windows' codes for secure connections only as text.
-        let text = c.to_string();
-        let shown = text.rsplit_once("(os error ").and_then(|(_, n)| n.split(')').next()?.parse().ok());
-        insecure |= shown.is_some_and(bad_certificate);
+        insecure |= os::tls_code(c).is_some_and(os::bad_certificate);
         code = c.downcast_ref::<io::Error>().and_then(|e| e.raw_os_error()).or(code);
         cause = c.source();
     }
     match code {
-        Some(WSAECONNREFUSED) => Fault::Refused,
-        Some(WSAHOST_NOT_FOUND | WSATRY_AGAIN | WSANO_RECOVERY | WSANO_DATA) => broken(Fault::NoHost, url),
+        Some(os::REFUSED) => Fault::Refused,
+        _ if os::no_host(e, code) => broken(Fault::NoHost, url),
         _ if e.is_connect() && insecure => {
             Fault::Fatal(Why::Other("The certificate of this server is not valid, so Swath does not trust it.".into()))
         }
         _ if e.is_builder() => Fault::Fatal(Why::BadLink),
         _ => broken(Fault::Dropped, url),
     }
-}
-
-/// Expired, for another name, unknown issuer, revoked, and all of CERT_E_*. Anything else that goes
-/// wrong with a secure connection can be a busy server and may pass.
-fn bad_certificate(code: i32) -> bool {
-    matches!(code as u32, 0x8009_0322 | 0x8009_0325 | 0x8009_0327 | 0x8009_0328 | 0x8009_2010 | 0x800B_0100..=0x800B_01FF)
 }
 
 /// `Offline` when it is this computer that has no connection.
@@ -479,15 +470,7 @@ pub fn broken(f: Fault, url: &Url) -> Fault {
     }
     // Addresses are often in the same house and work without internet.
     let near = host == "localhost" || host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok();
-    if near || online() { f } else { Fault::Offline }
-}
-
-fn online() -> bool {
-    let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
-    // SAFETY: `hint` is a valid place for the answer.
-    let known = unsafe { GetNetworkConnectivityHint(&mut hint) } == 0;
-    let off = [NetworkConnectivityLevelHintNone, NetworkConnectivityLevelHintLocalAccess];
-    !(known && off.contains(&hint.ConnectivityLevel))
+    if near || os::online() { f } else { Fault::Offline }
 }
 
 #[cfg(test)]
@@ -509,13 +492,16 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let r = rt.block_on(Http::new().unwrap().get(&url, &Who::default(), HeaderMap::new()));
         assert_eq!(r.err(), Some(Fault::Dropped));
-        // Expired, other name, unknown issuer; as Windows writes them
-        for code in [-2146762495, -2146893022, -2146762487, -2146893019] {
-            assert!(bad_certificate(code), "{code}");
+        // Expired, other name, unknown issuer; then alert received, message damaged, connection reset
+        #[cfg(windows)]
+        let (bad, passing) = ([-2146762495, -2146893022, -2146762487, -2146893019], [-2146893018, -2146893041, 10054]);
+        #[cfg(target_os = "macos")]
+        let (bad, passing) = ([-67818, -67602, -67843, -25318], [-9838, -9846, 54]);
+        for code in bad {
+            assert!(os::bad_certificate(code), "{code}");
         }
-        // Alert received, message damaged, connection reset
-        for code in [-2146893018, -2146893041, 10054] {
-            assert!(!bad_certificate(code), "{code}");
+        for code in passing {
+            assert!(!os::bad_certificate(code), "{code}");
         }
     }
 

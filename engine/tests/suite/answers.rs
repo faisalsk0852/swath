@@ -111,7 +111,6 @@ fn offer_refuses_another_file_than_the_browser_got() {
 /// The browser deletes its copy after a yes, and goes on with it when none came in time.
 #[test]
 fn a_yes_comes_in_time_and_is_kept() {
-    use std::os::windows::fs::OpenOptionsExt;
     let (s, rig) = (Server::new(), Rig::new());
     let f = File::new(3 * MB).rate(MB);
     let list = rig.data().join("downloads.json");
@@ -136,7 +135,7 @@ fn a_yes_comes_in_time_and_is_kept() {
     nothing();
     // The disk took too long, or did not work at all.
     for (held, time) in [(300, 150), (4000, 10_000)] {
-        let hold = fs::File::options().read(true).share_mode(1).open(&list).unwrap();
+        let hold = swath_engine::hooks::hold(&list).unwrap();
         let free = thread::spawn(move || {
             thread::sleep(Duration::from_millis(held));
             drop(hold);

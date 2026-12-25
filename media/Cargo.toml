@@ -12,10 +12,12 @@ clips = ["dep:windows"]
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 # Relative addresses; reqwest brings it along anyway.
 url = "2"
+
+[target.'cfg(windows)'.dependencies]
 # Only for `clips`: Media Foundation encodes them. accesskit brings the crate along anyway.
 windows = { version = "0.62", optional = true, features = ["Win32_Media_MediaFoundation", "Win32_System_Com"] }
 
-[dev-dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = [
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",

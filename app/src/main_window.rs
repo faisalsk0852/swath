@@ -5,7 +5,8 @@ use crate::{
     shared::{Browsers, Shared},
     small_windows as small,
     update::Step,
-    win, words,
+    win,
+    words::{self, here},
 };
 use eframe::egui::{
     self, Align, Align2, Context, CornerRadius, CursorIcon, Event, EventFilter, FocusDirection, Frame, Key, Layout, Modifiers, Popup,
@@ -99,7 +100,7 @@ impl Ask {
         match self {
             Ask::Pause => format!("This server can't resume. Pausing loses the {} received.", words::size(d.done)),
             Ask::Remove => format!("The {} you have will be deleted.", words::size(d.done)),
-            Ask::Recycle => "Move this file to the Recycle Bin?".into(),
+            Ask::Recycle => here("Move this file to the Recycle Bin?").into(),
         }
     }
 
@@ -108,9 +109,21 @@ impl Ask {
         match self {
             Ask::Pause => ("Keep going", "Pause anyway", Command::Pause(id)),
             Ask::Remove => ("Keep", "Remove and delete", Command::Cancel(id)),
-            Ask::Recycle => ("Keep", "Delete file", Command::Delete(id)),
+            Ask::Recycle => ("Keep", here("Delete file"), Command::Delete(id)),
         }
     }
+}
+
+/// What keys and menus do to one download.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    /// Or go on, when it stands still.
+    Pause,
+    First,
+    Show,
+    Copy,
+    Remove,
+    Trash,
 }
 
 #[derive(Clone, Copy)]
@@ -238,10 +251,14 @@ impl MainWindow {
             // Windows reports such sizes while it minimises; egui panics on negative ones.
             return;
         }
-        if !big {
+        if !big && !kit::is_mac() {
             resize_edges(ui, all);
         }
         if kit::drag_area(ui, all.shrink(6.0), "window").double_clicked() {
+            // egui does not hear of it when a Mac's window has changed its size by itself.
+            #[cfg(target_os = "macos")]
+            win::window("Swath").inspect(|w| win::zoom(*w));
+            #[cfg(not(target_os = "macos"))]
             ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!big));
         }
         let bar = Rect::from_min_size(all.min + vec2(9.0, 9.0), vec2(208.0, all.height() - 18.0));
@@ -484,15 +501,35 @@ impl MainWindow {
         self.view.link = Some((id, String::new()));
     }
 
+    /// Puts the keyboard into the search field.
+    pub fn find(&mut self) {
+        self.settings = None;
+        self.view.find = true;
+    }
+
+    /// The download whose row has the keyboard, for the menu at the top of the screen.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn selected<'a>(&self, ctx: &Context, s: &'a Snapshot) -> Option<&'a Download> {
+        let id = self.view.selected.filter(|_| self.settings.is_none() && !self.is_busy(ctx))?;
+        let has = self.view.inside == Some(id) || ctx.memory(|m| m.focused()) == Some(row_id(id));
+        s.downloads.iter().find(|d| has && d.id == id)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub fn act(&mut self, ctx: &Context, s: &Shared, act: Act) {
+        if let Some(d) = self.selected(ctx, &s.snapshot) {
+            self.view.act(ctx, s, d, act);
+        }
+    }
+
     /// The person is typing, or a menu or a question is open.
     pub fn is_busy(&self, ctx: &Context) -> bool {
         busy_with_keys(ctx) || self.limit_open || self.view.menu.is_some() || self.view.ask.is_some()
     }
 
     fn keys_anywhere(&mut self, ui: &Ui, s: &mut Shared) {
-        if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
-            self.settings = None;
-            self.view.find = true;
+        if ui.input_mut(|i| i.consume_key(kit::command(), Key::F)) {
+            self.find();
         }
         if busy_with_keys(ui.ctx()) || self.limit_open || self.view.menu.is_some() {
             return;
@@ -510,8 +547,12 @@ impl MainWindow {
         let c = kit::colors(ui.ctx());
         let snap = s.snapshot.clone();
         let line = |top: f32| Rect::from_min_size(pos2(bar.left(), top), vec2(bar.width(), 36.0));
-        kit::mark(ui, bar.min + vec2(8.0, 9.0), 14.0);
-        kit::put(ui, bar.min + vec2(30.0, 6.0), Align2::LEFT_TOP, "Swath", Font::BodyStrong, c.text);
+        let left = kit::either(8.0, 79.0);
+        if kit::is_mac() {
+            kit::lights(ui, kit::Lights { left: bar.left() + 10.0, middle: bar.top() + 16.0, minimise: true, zoom: true });
+        }
+        kit::mark(ui, bar.min + vec2(left, 9.0), 14.0);
+        kit::put(ui, bar.min + vec2(left + 22.0, 6.0), Align2::LEFT_TOP, "Swath", Font::BodyStrong, c.text);
 
         // At the same place in both views.
         let card = Rect::from_min_size(pos2(bar.left(), bar.bottom() - 96.0), vec2(bar.width(), 52.0));
@@ -663,6 +704,7 @@ impl MainWindow {
         ]
         .into_iter()
         .enumerate()
+        .filter(|_| !kit::is_mac())
         {
             let rect = Rect::from_min_size(canvas.right_top() - vec2(46.0 * (i + 1) as f32, 0.0), vec2(46.0, 36.0));
             let r = ui.interact(rect, egui::Id::unique(("caption", i)), Sense::click());
@@ -686,7 +728,7 @@ impl MainWindow {
             (None, Filter::Done) => "Done",
             (None, Filter::Folder(name)) => name,
         };
-        let end = canvas.right() - 154.0;
+        let end = canvas.right() - kit::either(154.0, 24.0);
         let room = end - canvas.left() - 24.0;
         let g = kit::galley(ui, title, Font::Title, c.text, if self.settings.is_some() { room } else { room - 136.0 }, true);
         let used = Rect::from_min_size(canvas.min + vec2(24.0, 21.0), g.size());
@@ -973,27 +1015,39 @@ impl View {
             }
         }
         let Some(d) = at.map(|i| rows[i]) else { return moved };
-        if key(Modifiers::CTRL, Key::Enter) {
-            win::show_in_folder(&d.path());
+        let (delete, with) = kit::either((Key::Delete, Modifiers::SHIFT), (Key::Backspace, Modifiers::ALT | Modifiers::COMMAND));
+        if key(kit::command(), Key::Enter) {
+            self.act(ui.ctx(), s, d, Act::Show);
         } else if key(NONE, Key::Enter) {
             if d.state == State::Finished { self.open_file(ui, d) } else { self.toggle_details(d.id) }
         } else if key(NONE, Key::Space) {
-            match d.state {
-                State::Finished | State::Checking => {}
-                State::Connecting | State::Downloading => self.pause(s, d),
-                _ => s.send(Command::Resume(d.id)),
-            }
-        } else if key(Modifiers::SHIFT, Key::Delete) {
-            self.remove(s, d, true);
-        } else if key(NONE, Key::Delete) {
-            self.remove(s, d, false);
+            self.act(ui.ctx(), s, d, Act::Pause);
+        } else if key(with, delete) {
+            self.act(ui.ctx(), s, d, Act::Trash);
+        } else if key(NONE, delete) {
+            self.act(ui.ctx(), s, d, Act::Remove);
         } else if key(NONE, Key::Menu) || key(Modifiers::SHIFT, Key::F10) {
             let row = ui.ctx().read_response(row_id(d.id)).map_or(Rect::ZERO, |r| r.rect);
             self.open_menu(ui, d, Rect::from_min_size(row.min + vec2(60.0, 52.0), Vec2::ZERO));
         } else if ui.input(|i| i.events.contains(&Event::Copy)) {
-            win::copy(ui.ctx(), &d.url);
+            self.act(ui.ctx(), s, d, Act::Copy);
         }
         moved
+    }
+
+    fn act(&mut self, ctx: &Context, s: &Shared, d: &Download, act: Act) {
+        match act {
+            Act::Pause => match d.state {
+                State::Finished | State::Checking => {}
+                State::Connecting | State::Downloading => self.pause(s, d),
+                _ => s.send(Command::Resume(d.id)),
+            },
+            Act::First => s.send(Command::First(d.id)),
+            Act::Show => win::show_in_folder(&d.path()),
+            Act::Copy => win::copy(ctx, &d.url),
+            Act::Remove => self.remove(s, d, false),
+            Act::Trash => self.remove(s, d, true),
+        }
     }
 
     /// Opens a finished file, once for a double click on "Open".
@@ -1225,7 +1279,7 @@ impl View {
                 ui.multiply_opacity(near);
                 let r = kit::icon_button(ui, icon::MORE, "More");
                 more = hit(&r).then_some(r.rect);
-                if hit(&kit::icon_button(ui, icon::OPEN_FOLDER, "Show in folder")) {
+                if hit(&kit::icon_button(ui, icon::OPEN_FOLDER, here("Show in folder"))) {
                     win::show_in_folder(&d.path());
                 }
                 if hit(&kit::button(ui, "Open", Kind::Tone, true)) {
@@ -1450,7 +1504,7 @@ impl View {
         let finished = d.state == State::Finished;
         match d.state {
             State::Finished => {
-                if line(ui, icon::PROGRAM, "Open", "Enter") {
+                if line(ui, icon::PROGRAM, "Open", here("Enter")) {
                     self.open_file(ui, d);
                 }
             }
@@ -1475,7 +1529,7 @@ impl View {
         }
         if !finished {
             if line(ui, icon::FIRST, "Download this first", "") {
-                s.send(Command::First(d.id));
+                self.act(ui.ctx(), s, d, Act::First);
             }
             let r = kit::menu_row(ui, icon::SPEED, "Limit this file", icon::RIGHT, c.text);
             let shown = SubMenu::new().show(ui, &r, |ui| {
@@ -1495,14 +1549,14 @@ impl View {
                 })
             });
             kit::unfold(ui.ctx(), r.id.with("menu"), r.rect, shown);
-            if kit::menu_check(ui, icon::BOLT, "Auto-resume after a power cut", d.carry_on).clicked() {
+            if kit::menu_check(ui, icon::BOLT, here("Auto-resume after a power cut"), d.carry_on).clicked() {
                 s.send(Command::CarryOn { id: d.id, on: !d.carry_on });
                 ui.close();
             }
         }
         kit::menu_line(ui);
-        if line(ui, icon::OPEN_FOLDER, "Show in folder", "Ctrl+Enter") {
-            win::show_in_folder(&d.path());
+        if line(ui, icon::OPEN_FOLDER, here("Show in folder"), here("Ctrl+Enter")) {
+            self.act(ui.ctx(), s, d, Act::Show);
         }
         let r = kit::menu_row(ui, icon::FOLDER, "Move to another folder", icon::RIGHT, c.text);
         let shown = SubMenu::new().show(ui, &r, |ui| {
@@ -1538,17 +1592,17 @@ impl View {
                 }
             });
         }
-        if line(ui, icon::COPY, "Copy link", "Ctrl+C") {
-            win::copy(ui.ctx(), &d.url);
+        if line(ui, icon::COPY, "Copy link", here("Ctrl+C")) {
+            self.act(ui.ctx(), s, d, Act::Copy);
         }
         kit::menu_line(ui);
-        if line(ui, icon::REMOVE, "Remove from list", "Del") {
-            self.remove(s, d, false);
+        if line(ui, icon::REMOVE, "Remove from list", here("Del")) {
+            self.act(ui.ctx(), s, d, Act::Remove);
         }
-        let last = kit::menu_row(ui, icon::DELETE, "Delete file", "Shift+Del", c.failed);
+        let last = kit::menu_row(ui, icon::DELETE, here("Delete file"), here("Shift+Del"), c.failed);
         if last.clicked() {
             ui.close();
-            self.remove(s, d, true);
+            self.act(ui.ctx(), s, d, Act::Trash);
         }
         first.unwrap_or(last)
     }
@@ -1707,7 +1761,7 @@ fn theme_row(ui: &mut Ui, s: &mut Shared, rect: Rect) {
                 kit::focus_ring(ui, &r, at.shrink(3.0), 5.0);
             });
             if n == 2 {
-                kit::tip(r, "Follows Windows");
+                kit::tip(r, here("Follows Windows"));
             }
         }
         // Last, because a click decides where it goes.
@@ -1826,7 +1880,7 @@ mod tests {
 
         // Every button does what its question says.
         assert!(matches!(Ask::Remove.answers(1), ("Keep", "Remove and delete", Command::Cancel(1))));
-        assert!(matches!(Ask::Recycle.answers(1), ("Keep", "Delete file", Command::Delete(1))));
+        assert!(matches!(Ask::Recycle.answers(1), ("Keep", yes, Command::Delete(1)) if yes == here("Delete file")));
         assert!(matches!(Ask::Pause.answers(1), ("Keep going", "Pause anyway", Command::Pause(1))));
 
         d.state = State::Paused;
@@ -1989,6 +2043,11 @@ mod tests {
             self.draw(vec![button(true)]);
             self.draw(vec![button(false)])
         }
+    }
+
+    #[cfg(feature = "demo")]
+    fn delete() -> Key {
+        kit::either(Key::Delete, Key::Backspace)
     }
 
     /// What is different, line by line.
@@ -2410,7 +2469,7 @@ mod tests {
     fn carrying_on_after_a_restart_is_a_choice_for_each_file() {
         let mut b = Bench::new("carry-on", some(), true);
         b.s.engine.put(some());
-        let entry = "Auto-resume after a power cut";
+        let entry = here("Auto-resume after a power cut");
         let menu = |b: &mut Bench, name: &str| {
             let row = b.places.iter().find(|p| p.0.starts_with(name)).unwrap().1.center();
             let press = |pressed| egui::Event::PointerButton {
@@ -2531,7 +2590,7 @@ mod tests {
     #[test]
     fn a_double_click_in_the_menu_reaches_nothing_behind_it() {
         let list: Vec<_> = (1..12).map(|id| file(id, &format!("menu-{id}.exe"), State::Finished, Some(1_700_000_000 - id))).collect();
-        for line in ["Copy link", "Remove from list", "Delete file"] {
+        for line in ["Copy link", "Remove from list", here("Delete file")] {
             let mut b = Bench::new("behind", list.clone(), true);
             b.s.engine.put(list.clone());
             b.menu("menu-1.exe");
@@ -2540,7 +2599,7 @@ mod tests {
             b.sync();
             b.rest();
             assert!(b.main.view.open.is_none() && b.main.view.menu.is_none(), "{line}");
-            assert_eq!(b.main.view.ask.is_some(), line == "Delete file");
+            assert_eq!(b.main.view.ask.is_some(), line == here("Delete file"));
         }
         // The click that only closes a menu is not the first half of a double click.
         let mut b = Bench::new("behind2", list.clone(), true);
@@ -2558,7 +2617,7 @@ mod tests {
     #[cfg(feature = "demo")]
     #[test]
     fn the_menu_closes_when_its_lines_change() {
-        for (line, held) in ["Pause", "Move to another folder", "Copy link", "Delete file"].into_iter().flat_map(|l| [(l, false), (l, true)]) {
+        for (line, held) in ["Pause", "Move to another folder", "Copy link", here("Delete file")].into_iter().flat_map(|l| [(l, false), (l, true)]) {
             let running = Download { can_resume: Some(true), ..in_one_piece("change.exe") };
             let mut b = Bench::new("change", vec![running.clone()], true);
             b.menu("change.exe");
@@ -2644,7 +2703,7 @@ mod tests {
                 "Mbps" => _ = b.click(field.right() + 40.0, field.center().y),
                 "in the field" => _ = b.click(field.left() + 2.0, field.center().y),
                 "Ctrl+F" => {
-                    b.key(Key::F, Modifiers::CTRL);
+                    b.key(Key::F, kit::command());
                     assert!(b.main.settings.is_none());
                     b.rest();
                     b.main.settings = Some(Page::Speed);
@@ -2827,7 +2886,7 @@ mod tests {
         b.key(Key::ArrowDown, Modifiers::NONE);
         b.rest();
         for _ in 0..20 {
-            b.draw(vec![egui::Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+            b.draw(vec![egui::Event::Key { key: delete(), physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
             b.sync();
         }
         assert_eq!(b.list.len(), 2);
@@ -2850,7 +2909,7 @@ mod tests {
         b.rest();
         b.key(Key::F10, Modifiers::SHIFT);
         assert_eq!(at(&mut b), "Open", "the first line");
-        for next in ["Show in folder", "Move to another folder", "Copy file", "Copy link", "Remove from list"] {
+        for next in [here("Show in folder"), "Move to another folder", "Copy file", "Copy link", "Remove from list"] {
             b.key(Key::ArrowDown, Modifiers::NONE);
             assert_eq!(at(&mut b), next);
         }
@@ -2886,21 +2945,45 @@ mod tests {
         // The unfinished one stands above the finished ones.
         (0..4).for_each(|_| b.key(Key::ArrowDown, Modifiers::NONE));
         assert_eq!(at(&mut b), Some(3));
-        b.key(Key::Delete, Modifiers::NONE);
+        b.key(delete(), Modifiers::NONE);
         assert_eq!(at(&mut b), Some(4), "the one below");
         b.key(Key::ArrowDown, Modifiers::NONE);
-        b.key(Key::Delete, Modifiers::NONE);
+        b.key(delete(), Modifiers::NONE);
         assert_eq!(at(&mut b), Some(4), "at the end the one above");
         // Also after a question.
         b.key(Key::Home, Modifiers::NONE);
-        b.key(Key::Delete, Modifiers::NONE);
+        b.key(delete(), Modifiers::NONE);
         assert_eq!(at(&mut b), None, "the question has it");
         b.key(Key::Enter, Modifiers::NONE);
         assert_eq!(at(&mut b), Some(6), "kept, and the keyboard is back");
-        b.key(Key::Delete, Modifiers::NONE);
+        b.key(delete(), Modifiers::NONE);
         b.rest();
         b.press("Remove and delete");
         assert_eq!(at(&mut b), Some(1));
+    }
+
+    #[test]
+    fn the_menu_bar_is_about_the_row_with_the_keyboard() {
+        let mut b = Bench::new("bar", some(), true);
+        let row = |b: &Bench| b.main.selected(&b.ctx, &b.s.snapshot).map(|d| d.id);
+        assert_eq!(row(&b), None);
+        b.key(Key::ArrowDown, Modifiers::NONE);
+        b.rest();
+        assert_eq!(row(&b), Some(1));
+        b.main.act(&b.ctx, &b.s, Act::Trash);
+        b.rest();
+        assert_eq!((row(&b), b.main.view.ask), (None, Some((1, Ask::Remove))), "the question comes first");
+        b.key(Key::Escape, Modifiers::NONE);
+        b.key(Key::ArrowDown, Modifiers::NONE);
+        b.rest();
+        assert!(row(&b).is_some());
+        // Somebody types, or looks at something else.
+        b.main.find();
+        b.rest();
+        assert!(b.ctx.text_edit_focused() && row(&b).is_none());
+        b.main.settings = Some(Page::General);
+        b.rest();
+        assert_eq!(row(&b), None);
     }
 
     #[test]

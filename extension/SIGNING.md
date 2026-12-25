@@ -15,7 +15,7 @@ Nothing has been uploaded. Not run: Mozilla's own check, which starts with the u
 2. Upload `swath-firefox-<version>.zip` and wait for the check. Compatible with: Firefox, not Firefox for Android.
 3. "Do you need to submit source code?" Yes: upload `swath-firefox-<version>-source.zip`.
 4. Paste the notes below into the field for the reviewer.
-5. After the signature download the `.xpi` file, call it `swath.xpi` and put it into `extension`, next to the folder `firefox`; in the finished app that is `extension\swath.xpi` next to `swath.exe`. Nothing else has to be changed: when the file is there, "Connect" opens it with Firefox, which asks once.
+5. After the signature download the `.xpi` file, call it `swath.xpi` and put it into `extension`, next to the folder `firefox`; in the finished app that is `extension\swath.xpi` next to `swath.exe`, and on the Mac `Swath.app/Contents/Resources/extension/swath.xpi`. Nothing else has to be changed: when the file is there, "Connect" opens it with Firefox, which asks once.
 
 The names of the steps may differ a little on the page.
 

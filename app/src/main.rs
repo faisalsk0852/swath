@@ -11,12 +11,19 @@ mod main_window;
 mod mark;
 #[cfg(not(feature = "demo"))]
 mod reader;
+#[cfg(all(target_os = "macos", not(feature = "demo")))]
+mod menu_bar;
 mod settings_pages;
 mod shared;
 #[cfg(not(feature = "demo"))]
 mod shell;
 mod small_windows;
 mod update;
+#[cfg(windows)]
+mod win;
+// The same functions with the same names, so that nobody else has to ask which system this is.
+#[cfg(target_os = "macos")]
+#[path = "mac.rs"]
 mod win;
 mod words;
 

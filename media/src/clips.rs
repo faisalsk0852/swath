@@ -1,10 +1,15 @@
-//! Real video for tests, made on this PC: Windows encodes a short clip, and the functions here cut it up
-//! the way websites do. Panics when something goes wrong.
-use std::{collections::HashMap, fs, path::Path, sync::OnceLock};
-use windows::{
-    Win32::{Media::MediaFoundation::*, System::Com::*},
-    core::{GUID, HSTRING},
-};
+//! Video for tests, made on this computer and cut up the way websites do. Panics when something goes wrong.
+use crate::{aac::Sound, mp4::Format};
+#[cfg(not(windows))]
+use crate::{join::Data, mp4::Reader};
+use std::{collections::HashMap, sync::OnceLock};
+#[cfg(not(windows))]
+use std::{fs::File, path::Path};
+
+#[cfg(windows)]
+mod encoder;
+#[cfg(windows)]
+pub use encoder::*;
 
 pub const SECONDS: u32 = 5;
 pub const FPS: u32 = 30;
@@ -26,10 +31,13 @@ pub fn mp4_pieces(streams: &[usize]) -> Vec<Vec<u8>> {
     [clip().mp4_header(streams)].into_iter().chain(pieces).collect()
 }
 
-/// H.264 with pictures out of order, and AAC. Made once for each test program.
+/// Made once for each test program.
 pub fn clip() -> &'static Clip {
     static CLIP: OnceLock<Clip> = OnceLock::new();
-    CLIP.get_or_init(|| Clip::new(MFVideoFormat_H264).expect("Windows has no H.264 encoder"))
+    #[cfg(windows)]
+    return CLIP.get_or_init(encoded);
+    #[cfg(not(windows))]
+    return CLIP.get_or_init(made_up);
 }
 
 #[derive(Clone, Default)]
@@ -43,146 +51,70 @@ pub struct Sample {
 
 #[derive(Clone)]
 pub struct Clip {
-    /// The file that Windows wrote.
+    /// The whole of it as a file.
     pub file: Vec<u8>,
     pub samples: [Vec<Sample>; 2],
     /// The `stsd` boxes of that file.
     pub stsd: [Vec<u8>; 2],
 }
 
-pub fn start() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
-    }
-}
-
-fn attributes() -> IMFAttributes {
-    let mut a = None;
-    unsafe { MFCreateAttributes(&mut a, 2).unwrap() };
-    a.unwrap()
-}
-
-fn sample(data: &[u8], t: i64) -> IMFSample {
-    unsafe {
-        let b = MFCreateMemoryBuffer(data.len() as u32).unwrap();
-        let mut p = std::ptr::null_mut();
-        b.Lock(&mut p, None, None).unwrap();
-        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-        b.Unlock().unwrap();
-        b.SetCurrentLength(data.len() as u32).unwrap();
-        let s = MFCreateSample().unwrap();
-        s.AddBuffer(&b).unwrap();
-        s.SetSampleTime(t).unwrap();
-        s.SetSampleDuration(SECOND / FPS as i64).unwrap();
-        s
-    }
-}
-
-/// A moving pattern and a tone. None: this PC has no encoder for `format`.
-fn encode(out: &Path, format: GUID, pixel: (u32, u32)) -> Option<()> {
-    let (w, h) = SIZE;
-    let picture = |sub: &GUID| unsafe {
-        let t = MFCreateMediaType().unwrap();
-        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
-        t.SetGUID(&MF_MT_SUBTYPE, sub).unwrap();
-        t.SetUINT32(&MF_MT_AVG_BITRATE, 400_000).unwrap();
-        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).unwrap();
-        t.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64).unwrap();
-        t.SetUINT64(&MF_MT_FRAME_RATE, (FPS as u64) << 32 | 1).unwrap();
-        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (pixel.0 as u64) << 32 | pixel.1 as u64).unwrap();
-        t
+/// A clip without an encoder: the headers are right, and pictures and sound are noise. Nobody can play it, but
+/// `join` looks only at the headers and copies the rest.
+#[cfg(any(test, not(windows)))]
+pub fn made_up() -> Clip {
+    // 320 x 240, main profile
+    const SPS: &[u8] = &[0x67, 0x4D, 0x40, 0x1E, 0xF4, 0x0A, 0x0F, 0xC8];
+    const PPS: &[u8] = &[0x68, 0xEE, 0x38, 0x80];
+    let mut seed = 1u32;
+    // Neither zeros nor 0xFF, so it never looks like a start code or like the header of a frame.
+    let mut noise = |len: usize| -> Vec<u8> {
+        let byte = |_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8 & 0x7E | 1
+        };
+        (0..len).map(byte).collect()
     };
-    let sound = |sub: &GUID, bytes: u32| unsafe {
-        let t = MFCreateMediaType().unwrap();
-        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).unwrap();
-        t.SetGUID(&MF_MT_SUBTYPE, sub).unwrap();
-        t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).unwrap();
-        t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000).unwrap();
-        t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2).unwrap();
-        t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes).unwrap();
-        t
+    let picture = |i: u32| {
+        let nal = |n: &[u8]| [&[0, 0, 0, 1], n].concat();
+        let key = i % FPS == 0;
+        let data = match key {
+            true => [nal(SPS), nal(PPS), nal(&[0x65, 0x88]), noise(8000)].concat(),
+            false => [nal(&[0x41, 0x9A]), noise(1300)].concat(),
+        };
+        let t = i as i64 * SECOND / FPS as i64;
+        Sample { pts: t, dts: t, key, data }
     };
-    unsafe {
-        let a = attributes();
-        a.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4).unwrap();
-        a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, (format != MFVideoFormat_H264) as u32).unwrap();
-        let writer = MFCreateSinkWriterFromURL(&HSTRING::from(out), None, &a).unwrap();
+    let pictures = (0..SECONDS * FPS).map(picture).collect();
+    let sound = |i: i64| {
+        let t = i * 1024 * SECOND / 48000;
+        Sample { pts: t, dts: t, key: true, data: noise(340) }
+    };
+    let sounds = (0..SECONDS as i64 * 48000 / 1024).map(sound).collect();
 
-        let to = picture(&format);
-        if format == MFVideoFormat_H264 {
-            to.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32).unwrap();
-        }
-        let v = writer.AddStream(&to).ok()?;
-        let a = attributes();
-        a.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 2).unwrap();
-        a.SetUINT32(&CODECAPI_AVEncMPVGOPSize, FPS).unwrap();
-        writer.SetInputMediaType(v, &picture(&MFVideoFormat_NV12), &a).ok()?;
-
-        let s = writer.AddStream(&sound(&MFAudioFormat_AAC, 16000)).unwrap();
-        let pcm = sound(&MFAudioFormat_PCM, 192_000);
-        pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).unwrap();
-        writer.SetInputMediaType(s, &pcm, None).unwrap();
-
-        writer.BeginWriting().ok()?;
-        for f in 0..SECONDS * FPS {
-            let t = f as i64 * SECOND / FPS as i64;
-            let mut y = vec![128u8; (w * h * 3 / 2) as usize];
-            for (k, p) in y[..(w * h) as usize].iter_mut().enumerate() {
-                *p = ((k as u32 % w + f * 3) ^ (k as u32 / w + f)) as u8;
-            }
-            writer.WriteSample(v, &sample(&y, t)).ok()?;
-            let n = 48000 / FPS;
-            let mut tone = vec![];
-            for k in 0..n {
-                let v = (((f * n + k) as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 8000.0) as i16;
-                tone.extend([v.to_le_bytes(), v.to_le_bytes()].concat());
-            }
-            writer.WriteSample(s, &sample(&tone, t)).unwrap();
-        }
-        writer.Finalize().ok()
-    }
+    let about = [&[1, SPS[1], SPS[2], SPS[3], 0xFF, 0xE1, 0, SPS.len() as u8], SPS, &[1, 0, PPS.len() as u8], PPS].concat();
+    let head = words(&[0, 1, 0, 0, 0, 0, SIZE.0 << 16 | SIZE.1, 0x48_0000, 0x48_0000, 0, 1 << 16]);
+    let avc1 = atom("avc1", &[&head, &[0; 30], &[0, 0x18, 0xFF, 0xFF], &atom("avcC", &[&about])]);
+    let aac = Format::aac(Sound::read(&[0x11, 0x90]).unwrap());
+    let stsd = [atom("stsd", &[&words(&[0, 1]), &avc1]), atom("stsd", &[&aac.stsd])];
+    let mut clip = Clip { file: vec![], samples: [pictures, sounds], stsd };
+    let both = [PICTURE, SOUND];
+    clip.file = (0..SECONDS).fold(clip.mp4_header(&both), |all, n| [all, clip.mp4_piece(&both, n, [10.0; 2])].concat());
+    clip
 }
 
-/// All samples of one stream, in the form that the reader is set to.
-pub fn samples(r: &IMFSourceReader, stream: u32) -> Vec<Sample> {
-    let mut all = vec![];
-    loop {
-        let (mut flags, mut s) = (0, None);
-        unsafe {
-            r.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut s)).unwrap();
-            assert_eq!(flags & MF_SOURCE_READERF_ERROR.0 as u32, 0);
-            if let Some(s) = s {
-                let b = s.ConvertToContiguousBuffer().unwrap();
-                let (mut p, mut n) = (std::ptr::null_mut(), 0);
-                b.Lock(&mut p, None, Some(&mut n)).unwrap();
-                let data = std::slice::from_raw_parts(p, n as usize).to_vec();
-                b.Unlock().unwrap();
-                let pts = s.GetSampleTime().unwrap();
-                let dts = s.GetUINT64(&MFSampleExtension_DecodeTimestamp).map_or(pts, |t| t as i64);
-                all.push(Sample { pts, dts, key: s.GetUINT32(&MFSampleExtension_CleanPoint).is_ok_and(|k| k != 0), data });
-            }
-        }
-        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-            return all;
-        }
+/// Pictures and sound of a joined file, as our own reader finds them.
+#[cfg(not(windows))]
+pub fn contents(video: &Path) -> Vec<Vec<Vec<u8>>> {
+    let mut r = Reader::open(File::open(video).unwrap(), 0, 0).unwrap();
+    let mut all = vec![vec![], vec![]];
+    while let Some(sample) = r.next().unwrap() {
+        let Data::There(at, size) = sample.data else { unreachable!() };
+        let mut data = vec![];
+        r.read(at, size, &mut data).unwrap();
+        all[sample.stream].push(data);
     }
-}
-
-pub fn open(path: &Path) -> IMFSourceReader {
-    start();
-    unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path), None).unwrap() }
-}
-
-/// Only the first stream of this kind is read.
-pub fn open_stream(path: &Path, stream: usize) -> (IMFSourceReader, u32) {
-    let r = open(path);
-    let n = if stream == PICTURE { MF_SOURCE_READER_FIRST_VIDEO_STREAM } else { MF_SOURCE_READER_FIRST_AUDIO_STREAM }.0 as u32;
-    unsafe {
-        r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).unwrap();
-        r.SetStreamSelection(n, true).unwrap();
-    }
-    (r, n)
+    all.retain(|s| !s.is_empty());
+    all
 }
 
 /// The parts between start codes.
@@ -289,33 +221,6 @@ impl Mux {
 }
 
 impl Clip {
-    pub fn new(format: GUID) -> Option<Clip> {
-        Clip::with(format, (1, 1))
-    }
-
-    /// `pixel`: width and height of a pixel.
-    pub fn with(format: GUID, pixel: (u32, u32)) -> Option<Clip> {
-        start();
-        let name = format!("swath-clip-{}-{:x}-{}.mp4", std::process::id(), format.data1, pixel.0);
-        let path = std::env::temp_dir().join(name);
-        let made = encode(&path, format, pixel).map(|_| {
-            let file = fs::read(&path).unwrap();
-            let mut stsd = [vec![], vec![]];
-            for (at, _) in file.windows(4).enumerate().filter(|(_, w)| w == b"stsd") {
-                let at = at - 4;
-                let size = u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
-                stsd[(&file[at + 20..at + 24] == b"mp4a") as usize] = file[at..at + size].to_vec();
-            }
-            let samples = [PICTURE, SOUND].map(|s| {
-                let (r, n) = open_stream(&path, s);
-                samples(&r, n)
-            });
-            Clip { file, samples, stsd }
-        });
-        let _ = fs::remove_file(&path);
-        made
-    }
-
     /// The samples of second `n`.
     fn second(&self, stream: usize, n: u32) -> impl Iterator<Item = (usize, &Sample)> {
         self.samples[stream].iter().enumerate().filter(move |(_, s)| ((s.dts / SECOND) as u32).min(SECONDS - 1) == n)

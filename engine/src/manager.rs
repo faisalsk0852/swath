@@ -4,7 +4,7 @@ use crate::{
     http::{self, Probe, Who},
     inside,
     job::{At, Job, Rec, Then, per_second},
-    lock, names,
+    lock, names, os,
     transfer::{self, End},
     video::Found,
 };
@@ -24,7 +24,6 @@ use tokio::{
     sync::{mpsc::UnboundedReceiver, oneshot},
     task::{JoinHandle, JoinSet, spawn_blocking},
 };
-use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
 
 const TICK: Duration = Duration::from_millis(100);
 const SAVE_EVERY: Duration = Duration::from_secs(2);
@@ -207,9 +206,9 @@ impl Manager {
     fn tick(&mut self) -> Duration {
         let settings = self.core.settings();
         #[cfg(not(feature = "hooks"))]
-        let minute = local_minute();
+        let minute = os::local_minute();
         #[cfg(feature = "hooks")]
-        let minute = crate::hooks::minute(&self.core.dir).unwrap_or_else(local_minute);
+        let minute = crate::hooks::minute(&self.core.dir).unwrap_or_else(os::local_minute);
         self.core.limit.set(settings.limit_now(now(), minute));
         let mut nap = Duration::from_secs(1);
         for i in &mut self.items {
@@ -814,13 +813,6 @@ fn untouched(path: &Path, id: Option<&str>) -> Result<(), Why> {
         }
         Err(e) => Err(Why::CannotWrite(e.to_string())),
     }
-}
-
-fn local_minute() -> u16 {
-    let mut t = SYSTEMTIME::default();
-    // SAFETY: `t` is a valid place for the answer.
-    unsafe { GetLocalTime(&mut t) };
-    t.wHour * 60 + t.wMinute
 }
 
 #[cfg(test)]

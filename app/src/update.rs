@@ -29,8 +29,17 @@ const MOST: usize = 200 << 20;
 const DAMAGED: &str = "The file arrived damaged.";
 /// With this Swath opens unseen, says its version and ends. Later versions have to know it too.
 pub const TRIAL: &str = "--try";
-/// What a version consists of. The first one is what starts it.
+/// What a version consists of.
+#[cfg(windows)]
 const PARTS: [&str; 4] = ["swath.exe", "swath-host.exe", "extension", "START.md"];
+#[cfg(target_os = "macos")]
+const PARTS: [&str; 1] = ["Swath.app"];
+/// What starts it.
+const PROGRAM: &str = if cfg!(windows) { "swath.exe" } else { "Swath.app/Contents/MacOS/swath" };
+/// Folders beside the parts while an update runs: the new version, and with a number after it an old one. On the Mac
+/// that is in Applications, where nobody should see them.
+const WORK: &str = if cfg!(windows) { "swath-update" } else { ".swath-update" };
+const OLD: &str = if cfg!(windows) { "old" } else { ".swath-old" };
 
 /// A test run (see `win::is_test`) may have a home and a key of its own.
 fn test_value(name: &str) -> Option<String> {
@@ -47,7 +56,8 @@ fn api() -> Option<String> {
 /// The form for a problem or an idea, with the versions filled in and nothing else about this PC.
 pub fn form(kind: &str) -> Option<String> {
     let home = test_value("SWATH_HOME").or_else(|| Some(HOME.to_owned())).filter(|h| !h.is_empty())?;
-    Some(format!("https://github.com/{home}/issues/new?template={kind}.yml&swath={VERSION}&windows={}", win::version()))
+    let system = if cfg!(windows) { "" } else { "macOS%20" };
+    Some(format!("https://github.com/{home}/issues/new?template={kind}.yml&swath={VERSION}&windows={system}{}", win::version()))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -235,7 +245,7 @@ impl Updates {
                 _ if stop.load(Relaxed) => News::Stopped,
                 Err(why) => News::Failed(words::plain(&why)),
                 Ok((signature, zip)) if !win::is_signed(&zip, &signature, &key) => News::Failed(DAMAGED.into()),
-                Ok((_, zip)) => match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| place(&zip, &r.version, &exe)) {
+                Ok((_, zip)) => match exe().map_err(|e| e.to_string()).and_then(|exe| place(&zip, &r.version, &exe)) {
                     Ok(old) => News::Ready(old),
                     Err(why) => News::Failed(why),
                 },
@@ -272,34 +282,60 @@ impl Updates {
     }
 }
 
+fn exe() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    return std::env::current_exe();
+    #[cfg(target_os = "macos")]
+    win::lasting_exe()
+}
+
+/// The folder that holds the parts of this version. None: this is no whole version, or on the Mac one with another name.
+fn home(exe: &Path) -> Option<&Path> {
+    if cfg!(windows) { exe.parent() } else { exe.ancestors().nth(4).filter(|_| exe.ends_with(PROGRAM)) }
+}
+
 /// Unpacks a signed version next to the program, sees whether it runs, and puts it in its place.
 /// Returns the folder where the old one is now.
 fn place(zip: &[u8], version: &str, exe: &Path) -> Result<PathBuf, String> {
-    let home = exe.parent().ok_or("Swath does not know where it is.")?;
-    let work = home.join("swath-update");
+    let lost = if cfg!(windows) { "Swath does not know where it is." } else { "Swath can only change an app that is called Swath." };
+    let home = home(exe).ok_or(lost)?;
+    let work = home.join(WORK);
     let done = (|| {
-        let closed = |e: io::Error| format!("Swath can't write into its own folder: {e}");
+        let closed = |e: io::Error| match e.kind() {
+            // Such as the disk image that it came in.
+            io::ErrorKind::ReadOnlyFilesystem if cfg!(target_os = "macos") => "Nothing can be changed where Swath is. Move it to another folder first, then start it from there.".into(),
+            _ => format!("Swath can't write into its own folder: {e}"),
+        };
         _ = fs::remove_dir_all(&work);
         fs::create_dir(&work).map_err(closed)?;
         let file = work.join("swath.zip");
         fs::write(&file, zip).map_err(closed)?;
         win::unpack(&file, &work).map_err(|_| DAMAGED.to_owned())?;
-        let new = work.join("Swath");
+        let new = if cfg!(windows) { work.join("Swath") } else { work.clone() };
         // It has to come as far as its window on this PC. This also tells an old version from the one that
         // was promised: that one is signed too.
-        if win::says(&new.join(PARTS[0]), TRIAL, &work.join("trial"), Duration::from_secs(30)).as_deref() != Some(version) {
-            return Err("The new version does not run on this PC.".into());
+        if win::says(&new.join(PROGRAM), TRIAL, &work.join("trial"), Duration::from_secs(30)).as_deref() != Some(version) {
+            return Err(format!("The new version does not run on this {}.", if cfg!(windows) { "PC" } else { "Mac" }));
         }
-        let old = (0..100).map(|n| home.join(format!("old{n}"))).find(|p| !p.exists()).ok_or("Swath can't clean up its folder.")?;
+        let old = free(home).ok_or("Swath can't clean up its folder.")?;
         fs::create_dir(&old).map_err(closed)?;
         if swap(home, &new, &old).is_err() {
             _ = fs::remove_dir(&old);
-            return Err("Another program is using files of Swath.".into());
+            return Err(match cfg!(windows) {
+                true => "Another program is using files of Swath.".into(),
+                // It guards apps against each other, and may count an app without a certificate as another one.
+                false => "macOS does not let Swath change itself. Allow it in System Settings, Privacy & Security, App Management.".into(),
+            });
         }
         Ok(old)
     })();
     _ = fs::remove_dir_all(&work);
     done
+}
+
+/// A place for one more old version.
+fn free(home: &Path) -> Option<PathBuf> {
+    (0..100).map(|n| home.join(format!("{OLD}{n}"))).find(|p| !p.exists())
 }
 
 /// Moves the parts of `home` to `old` and those of `new` to `home`. When one of them does not move,
@@ -342,6 +378,9 @@ pub fn start_next(old: PathBuf) -> io::Result<()> {
 /// The last thing that a version does. When the next one does not stay open, this one comes back.
 pub fn watch_next(file: &Path) {
     let Some((mut next, old)) = NEXT.lock().unwrap().take() else { return };
+    // The new one has its own icon there, and this one no longer answers.
+    #[cfg(target_os = "macos")]
+    win::show_in_dock(false);
     let end = Instant::now() + WATCH;
     let died = loop {
         match next.try_wait() {
@@ -359,15 +398,15 @@ pub fn watch_next(file: &Path) {
 }
 
 fn come_back(exe: &Path, old: &Path) -> io::Result<()> {
-    let home = exe.parent().ok_or(io::ErrorKind::NotFound)?;
-    let bad = (0..100).map(|n| home.join(format!("old{n}"))).find(|p| !p.exists()).ok_or(io::ErrorKind::AlreadyExists)?;
+    let home = home(exe).ok_or(io::ErrorKind::NotFound)?;
+    let bad = free(home).ok_or(io::ErrorKind::AlreadyExists)?;
     fs::create_dir(&bad)?;
     swap(home, old, &bad)
 }
 
 /// Removes what an update has left, when the old version no longer watches.
 pub fn clean_up() {
-    let Some(home) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_owned())) else { return };
+    let Some(home) = exe().ok().and_then(|e| Some(home(&e)?.to_owned())) else { return };
     std::thread::spawn(move || {
         std::thread::sleep(WATCH + Duration::from_secs(5));
         clean(&home);
@@ -375,7 +414,7 @@ pub fn clean_up() {
 }
 
 fn clean(home: &Path) {
-    let ours = |name: &str| name.strip_prefix("old").is_some_and(|n| !n.is_empty() && n.len() < 3 && n.bytes().all(|b| b.is_ascii_digit()));
+    let ours = |name: &str| name.strip_prefix(OLD).is_some_and(|n| !n.is_empty() && n.len() < 3 && n.bytes().all(|b| b.is_ascii_digit()));
     for e in fs::read_dir(home).into_iter().flatten().flatten() {
         let dir = e.path();
         // Only a folder that holds nothing but parts of Swath.
@@ -397,6 +436,7 @@ mod tests {
         dir
     }
 
+    #[cfg(windows)]
     fn version(dir: &Path, text: &str) {
         fs::create_dir_all(dir.join("extension/chromium")).unwrap();
         for f in ["swath.exe", "swath-host.exe", "START.md", "extension/chromium/background.js"] {
@@ -404,10 +444,40 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     fn all(dir: &Path) -> Vec<String> {
         ["swath.exe", "swath-host.exe", "START.md", "extension/chromium/background.js"].map(|f| fs::read_to_string(dir.join(f)).unwrap_or_default()).into()
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_whole_app_changes_and_comes_back() {
+        let dir = folder("app");
+        let (work, old, exe) = (dir.join(WORK), dir.join(".swath-old0"), dir.join(PROGRAM));
+        let version = |at: &Path, text: &str| {
+            fs::create_dir_all(at.join("Swath.app/Contents/MacOS")).unwrap();
+            fs::write(at.join(PROGRAM), text).unwrap();
+        };
+        let is = |at: &Path| fs::read_to_string(at.join(PROGRAM)).unwrap_or_default();
+        version(&dir, "1");
+        version(&work, "2");
+        assert_eq!((home(&exe), home(Path::new("/usr/bin/swath"))), (Some(&*dir), None));
+        assert_eq!(home(Path::new("/Applications/Other.app/Contents/MacOS/swath")), None);
+        assert_eq!(free(&dir), Some(old.clone()));
+        fs::create_dir(&old).unwrap();
+        swap(&dir, &work, &old).unwrap();
+        assert_eq!((is(&dir), is(&old)), ("2".into(), "1".into()));
+        come_back(&exe, &old).unwrap();
+        assert_eq!((is(&dir), is(&dir.join(".swath-old1"))), ("1".into(), "2".into()));
+        // Other apps live here too.
+        fs::create_dir_all(dir.join(".swath-old7/Other.app")).unwrap();
+        fs::create_dir_all(dir.join("old1/Swath.app")).unwrap();
+        clean(&dir);
+        assert!(!old.exists() && !dir.join(".swath-old1").exists() && dir.join(".swath-old7/Other.app").exists() && dir.join("old1/Swath.app").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
     #[test]
     fn all_parts_change_or_none() {
         let dir = folder("swap");

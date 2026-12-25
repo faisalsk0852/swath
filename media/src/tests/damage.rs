@@ -1,7 +1,9 @@
 //! Protected and damaged tracks: never a file that lacks something without saying so.
-use super::join::*;
-use crate::{Error, clips::*, join};
-use std::{fs, time::Instant};
+#[cfg(windows)]
+use super::join::check;
+use super::*;
+use crate::{join, join_unless};
+use std::time::Instant;
 
 /// Puts `extra` at the end of the box at `path` and makes everything around it fit.
 pub fn put(data: &mut Vec<u8>, path: &[&str], extra: &[u8]) {
@@ -111,6 +113,7 @@ fn announced(picture: (u8, &[u8]), sound: (u8, &[u8])) -> Vec<u8> {
 }
 
 /// What only looks like protection.
+#[cfg(windows)]
 #[test]
 fn clear_videos_pass() {
     let dir = Dir::new();
@@ -153,6 +156,7 @@ fn formats_with_a_name() {
         }
     }
     // The sound alone is fine without the picture.
+    #[cfg(windows)]
     check(&dir.join(&[announced((0x33, b""), aac)], "a.m4a").unwrap(), &[SOUND], 0);
     // AC-3 can only be told by its first bytes when the map is silent.
     let mut dolby = announced(h264, (0x06, b""));
@@ -311,6 +315,95 @@ fn long_paths() {
         // Windows' own reader needs a short one.
         let short = dir.0.join("short.mp4");
         fs::rename(&out, &short).unwrap();
+        #[cfg(windows)]
         check(&short, BOTH, 0);
+    }
+}
+
+#[test]
+fn gives_up_when_told() {
+    let dir = Dir::new();
+    let (from, out) = (dir.0.join("a"), dir.0.join("b.mp4"));
+    fs::write(&from, ts_pieces().concat()).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 100
+    };
+    let e = join_unless(&stop, &[from], &out).unwrap_err();
+    assert!(matches!(e, Error::Io(e) if e.kind() == std::io::ErrorKind::Interrupted));
+    assert!(!out.exists());
+}
+
+#[test]
+fn refuses_what_it_cannot_join() {
+    let dir = Dir::new();
+    let both = mp4_pieces(BOTH);
+    let fails = |data: Vec<u8>, name: &str| dir.join(&[data], name).unwrap_err();
+    assert!(matches!(fails(vec![], "a.mp4"), Error::NotMedia | Error::Unsupported(_)));
+    assert!(matches!(fails(b"<!doctype html><title>Sign in</title>".repeat(50), "a.mp4"), Error::NotMedia));
+    assert!(matches!(fails(both[1..].concat(), "a.mp4"), Error::Unsupported(_)));
+    assert!(matches!(fails(mp4_pieces(&[PICTURE]).concat(), "a.m4a"), Error::Unsupported(_)));
+    assert!(matches!(join(&[], &dir.0.join("a.mp4")), Err(Error::NotMedia)));
+    assert!(matches!(join(&[dir.0.join("missing")], &dir.0.join("a.mp4")), Err(Error::Io(_))));
+
+    let with = |old: &[u8], new: &[u8]| {
+        let mut data = both.concat();
+        let at = data.windows(4).position(|w| w == old).unwrap();
+        data[at..at + 4].copy_from_slice(new);
+        data
+    };
+    assert!(matches!(fails(with(b"avc1", b"encv"), "a.mp4"), Error::Protected));
+    // Never a file that silently lacks its picture or its sound.
+    assert!(matches!(fails(with(b"avc1", b"vp08"), "a.mp4"), Error::Unsupported(_)));
+    // These have a place in MP4, and are copied as they are.
+    for name in [b"vp09", b"av01"] {
+        dir.join(&[with(b"avc1", name)], "a.mp4").unwrap();
+    }
+    assert!(matches!(fails(with(b"mp4a", b"ec-3"), "a.mp4"), Error::Unsupported(_)));
+}
+
+/// Broken input may give an error or a file with holes, but never a panic or a half written file.
+#[test]
+fn survives_broken_input() {
+    let dir = Dir::new();
+    let mut seed = 1u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(0x5851F42D4C957F2D).wrapping_add(0x14057B7EF767814F);
+        (seed >> 33) as usize % n
+    };
+    // Packets that say they are shorter than their own header.
+    let mut short = ts_pieces().concat();
+    for at in 0..short.len() - 6 {
+        if short[at..at + 4] == [0, 0, 1, 0xE0] {
+            short[at + 5] = 1;
+        }
+    }
+    let _ = dir.join(&[short], "a.mp4");
+    let sound = clip().samples[SOUND].iter().flat_map(|s| adts(&s.data)).collect();
+    for good in [ts_pieces().concat(), mp4_pieces(BOTH).concat(), clip().file.clone(), sound] {
+        for round in 0..60 {
+            let mut bad = good.clone();
+            for _ in 0..1 + random(20) {
+                // Anywhere, at the start, or at the end, where whole files have their tables.
+                let at = match round % 4 {
+                    0 | 2 => random(bad.len()),
+                    1 => random(2000),
+                    _ => bad.len() - 1 - random(4000),
+                };
+                bad[at] = random(256) as u8;
+            }
+            if round % 3 == 0 {
+                bad.truncate(random(good.len()));
+            }
+            if round % 5 == 0 {
+                let at = random(bad.len().max(1)).min(bad.len());
+                bad.drain(at..(at + random(1000)).min(bad.len()));
+            }
+            if let Ok(out) = dir.join(&[bad], "a.mp4") {
+                // Broken times may leave holes, but not hours of silence.
+                assert!(fs::metadata(out).unwrap().len() < 10 << 20);
+            }
+        }
     }
 }

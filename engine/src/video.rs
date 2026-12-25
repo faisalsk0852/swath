@@ -6,7 +6,7 @@ use crate::{
     file,
     http::{self, Facts, Fault, Probe, Who},
     job::{Job, MIB, Part, Rec, same_file, validator},
-    lock, names,
+    lock, names, os,
     transfer::{End, Stop, Transfer, Work, enough_space, forget, later_or_never},
 };
 use reqwest::{
@@ -958,7 +958,7 @@ async fn fetch(core: &Core, job: &Job, plan: &Plan, folder: &Path, me: &Part, at
         if let Some(f) = file.take() {
             // shortcut: one flush for each piece, 600 a second at best. Flush several at once when
             // videos with smaller pieces than that turn up.
-            f.sync_all()?;
+            os::flush(&f)?;
         }
         file::replace(&tmp, &path)
     })
@@ -1071,7 +1071,7 @@ fn join_now(core: &Core, job: &Job, left: &AtomicBool) -> Result<(), Why> {
     })?;
     let done = || {
         let f = File::options().write(true).open(&new)?;
-        f.sync_all()?;
+        os::flush(&f)?;
         let (path, id) = (folder.join(s.file()), file::id(&new)?);
         file::replace(&new, &path)?;
         Ok((id, f.metadata()?.len()))
@@ -1127,7 +1127,7 @@ fn put_together(
             append(&mut out, rest, quit)?;
         }
     }
-    out.sync_all()
+    os::flush(&out)
 }
 
 fn append(out: &mut File, mut from: File, quit: &dyn Fn() -> bool) -> io::Result<()> {

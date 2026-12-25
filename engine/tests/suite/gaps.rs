@@ -100,11 +100,14 @@ fn certificate(kind: Cert) -> (Vec<rustls::pki_types::CertificateDer<'static>>, 
     let key = Key::new(3);
     let mut p = params(&["swath.test", "offline.test"], 3);
     p.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-    match kind {
-        Cert::Expired => p.not_after = year(2021),
-        Cert::NotYet => p.not_before = year(2089),
-        _ => {}
-    }
+    // A day back, so that the first hours of a year are not too early.
+    let this_year = 1970 + ((now() - 24 * 3600) / 31_556_952) as i32;
+    (p.not_before, p.not_after) = match kind {
+        Cert::Expired => (year(2020), year(2021)),
+        Cert::NotYet => (year(2089), year(2090)),
+        // Apple trusts no server whose certificate is good for more than 825 days.
+        _ => (year(this_year), year(this_year + 2)),
+    };
     if kind == Cert::SelfSigned {
         return (vec![p.self_signed(&key).unwrap().der().clone()], key);
     }
@@ -193,7 +196,9 @@ async fn relay(client: tokio::net::TcpStream, acceptor: tokio_rustls::TlsAccepto
 #[test]
 fn https_uses_32_real_connections() {
     let s = Server::new();
-    for (name, versions) in [("TLS 1.3", &[&rustls::version::TLS13][..]), ("TLS 1.2", &[&rustls::version::TLS12])] {
+    let all = [("TLS 1.3", &[&rustls::version::TLS13][..]), ("TLS 1.2", &[&rustls::version::TLS12])];
+    // Apple's Secure Transport ends at 1.2, see `Http::new`.
+    for (name, versions) in all.into_iter().skip(cfg!(target_os = "macos") as usize) {
         let tls = Tls::speaking(&s, Cert::Good, versions);
         let rig = Rig::new();
         let f = File::new(300 * MB).rate(MB);
@@ -280,6 +285,8 @@ fn https_checks_every_connection() {
     rig.wait(id, 20.0, "5 MB", |d| d.done > 5 * MB);
     rig.send(Command::Pause(id));
     let had = rig.wait(id, 5.0, "paused", |d| d.state == State::Paused).done;
+    // Requests that were just on their way still arrive.
+    thread::sleep(secs(0.5));
     let hits = s.hits("/f.bin").len();
     rig.send(Command::NewLink { id, url: bad.url("swath.test", "/f.bin") });
     let d = rig.wait(id, 20.0, "refused", failed);
@@ -645,11 +652,10 @@ fn delete_a_partial_download() {
     assert!(rig.snapshot().downloads.is_empty() && rig.files().is_empty());
 }
 
-/// Holds a file as some virus scanners do: others may read and write it, but not delete or rename it.
-fn hold(p: &Path) -> fs::File {
-    use std::os::windows::fs::OpenOptionsExt;
+/// See `hooks::hold`.
+fn hold(p: &Path) -> hooks::Locked {
     // Whoever may delete it at the moment would be in the way.
-    until(5.0, "the file to hold", || fs::File::options().read(true).share_mode(3).open(p).ok())
+    until(5.0, "the file to hold", || hooks::hold(p).ok())
 }
 
 /// Somebody holds the file while it is to be deleted: for a moment, or for as long as the program runs.
@@ -696,6 +702,8 @@ fn delete_a_file_that_somebody_holds() {
 }
 
 /// "Remove from the list and send the file to the Recycle Bin", also in the moment when the file gets its name.
+/// On the Mac nothing holds a file up in that moment: a lock would also keep the engine from opening it.
+#[cfg(windows)]
 #[test]
 fn delete_while_the_file_is_put_in_place() {
     let mut still = vec![];
@@ -757,6 +765,7 @@ fn delete_a_finished_file() {
 
 /// For the moment until a new file is on the list, only programs that let others delete it can open it.
 /// The one that failed once under load: a test that wanted to hold it just then.
+#[cfg(windows)]
 #[test]
 fn a_new_file_cannot_be_held_until_it_is_on_the_list() {
     use std::os::windows::fs::OpenOptionsExt;

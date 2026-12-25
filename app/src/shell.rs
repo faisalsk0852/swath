@@ -9,8 +9,18 @@ use crate::{
     shared::{Engine, Shared},
     small_windows::{self as small, AddLink, Cards},
     update::{self, Updates},
-    win, words,
+    win,
+    words::{self, here},
 };
+#[cfg(target_os = "macos")]
+use crate::{
+    feedback::Topic,
+    main_window::Act,
+    menu_bar::{Entry, MenuBar, State as Item},
+    settings_pages,
+};
+#[cfg(target_os = "macos")]
+use eframe::egui::Key;
 use eframe::egui::{
     Color32, Context, Event as Input, IconData, Modifiers, PointerButton, Pos2, RawInput, ThemePreference, Ui, ViewportBuilder,
     ViewportCommand, ViewportId, WindowLevel,
@@ -53,6 +63,9 @@ enum Event {
     Caught(Id),
     /// What is in the clipboard, asked for at this moment.
     Clipboard(Instant, u32, String),
+    /// From the menus at the top of the screen.
+    #[cfg(target_os = "macos")]
+    Chosen(Entry),
 }
 
 /// The way from other threads to the window thread.
@@ -204,12 +217,28 @@ struct Shell {
     /// Windows starts Swath at the next sign-in, to go on with a download. None: not looked yet.
     starts_once: Option<bool>,
     tray: Option<Tray>,
+    #[cfg(target_os = "macos")]
+    mac: Mac,
     _server: swath_link::Server,
+}
+
+/// What only the Mac has around the windows.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Mac {
+    menus: Option<MenuBar>,
+    /// Files that have finished since the person last looked at the main window.
+    unseen: usize,
+    /// Keys that the entries of a menu stand for, each with its window.
+    typed: Vec<(ViewportId, Input)>,
 }
 
 struct Tray {
     icon: TrayIcon,
     tooltip: String,
+    /// The first line of the menu on the Mac, which only says what is going on.
+    #[cfg(target_os = "macos")]
+    news: MenuItem,
     pause: MenuItem,
     /// What the menu says now: something can be paused, something can be resumed.
     now: (bool, bool),
@@ -237,14 +266,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let window = ViewportBuilder::default()
+    let window = kit::frame(ViewportBuilder::default())
         .with_title(MAIN)
-        .with_decorations(false)
         .with_inner_size([960.0, 620.0])
         .with_min_inner_size([720.0, 440.0])
         .with_active(!background)
-        .with_icon(IconData { rgba: mark::icon(128), width: 128, height: 128 });
+        // The Mac takes the one in the bundle, which has every size.
+        .with_icon(if kit::is_mac() { IconData::default() } else { IconData { rgba: mark::icon(128), width: 128, height: 128 } });
     let options = eframe::NativeOptions { viewport: window, persist_window: false, centered: true, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    let options = eframe::NativeOptions { event_loop_builder: background.then_some(Box::new(stay_behind)), ..options };
     eframe::run_native(
         MAIN,
         options,
@@ -267,8 +298,28 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// On its own winit brings the app to the front at every start, and into the Dock.
+#[cfg(target_os = "macos")]
+fn stay_behind(b: &mut eframe::EventLoopBuilder<eframe::UserEvent>) {
+    use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+    b.with_activate_ignoring_other_apps(false).with_activation_policy(ActivationPolicy::Accessory);
+}
+
 fn window_file() -> PathBuf {
     win::data_dir().join("window.txt")
+}
+
+/// How far all running downloads are together, and how many there are. When none runs, how many files have finished
+/// `unseen`.
+#[cfg(any(target_os = "macos", test))]
+fn dock(list: &[Download], unseen: usize) -> (Option<f32>, usize) {
+    let runs: Vec<_> = list.iter().filter(|d| d.saved && is_active(d) && d.state != State::Waiting).collect();
+    // One without a size says nothing about how far it is.
+    let (done, all) = runs.iter().filter_map(|d| Some((d.done, d.size?))).fold((0, 0), |sum, d| (sum.0 + d.0, sum.1 + d.1));
+    match runs.len() {
+        0 => (None, unseen),
+        n => ((all > 0).then(|| (done as f32 / all as f32).min(1.0)), n),
+    }
 }
 
 fn is_active(d: &Download) -> bool {
@@ -309,12 +360,16 @@ impl Shell {
         let maximise = std::fs::read_to_string(window_file()).is_ok_and(|p| win::place(hwnd, &p));
         // eframe shows the window after its first frame, whatever we ask.
         win::cloak(hwnd, background);
+        #[cfg(target_os = "macos")]
+        win::show_in_dock(!background);
         let (before, settings) = (engine.snapshot(), engine.settings());
         if settings.start_with_windows {
             win::start_with_windows(true);
         }
         _ = win::register_browsers();
         let tray = if trial.is_some() { None } else { Tray::new(tell.clone(), cc.egui_ctx.clone(), quits.clone()) };
+        #[cfg(target_os = "macos")]
+        let mac = Mac { menus: if trial.is_some() { None } else { menus(tell.clone(), cc.egui_ctx.clone(), quits.clone()) }, ..Default::default() };
         let mut cards = Cards::default();
         cards.has_tray = tray.is_some();
         let copied = Copied::load(win::data_dir().join("copied.txt"));
@@ -352,11 +407,15 @@ impl Shell {
             settings: None,
             starts_once: None,
             tray,
+            #[cfg(target_os = "macos")]
+            mac,
             _server: server,
         })
     }
 
     fn show_main(&mut self, ctx: &Context) {
+        #[cfg(target_os = "macos")]
+        win::show_in_dock(true);
         self.visible = true;
         self.hide_first = false;
         win::cloak(self.hwnd, false);
@@ -387,7 +446,13 @@ impl Shell {
                 self.came = true;
             }
             // The person asked for the window, so it may have the keyboard.
-            Event::Tray if g.cards.bring_back() => g.front_cards = true,
+            Event::Tray if g.cards.bring_back() => {
+                g.front_cards = true;
+                // On the Mac this is the entry "Open Swath", which means the main window too.
+                if kit::is_mac() {
+                    self.handle(Event::Open, g, ctx);
+                }
+            }
             Event::Tray => self.handle(Event::Open, g, ctx),
             Event::AddLink => (g.s.adding, g.front_add) = (true, true),
             Event::PauseOrResume => {
@@ -417,7 +482,99 @@ impl Shell {
                 }
             }
             Event::Clipboard(at, number, text) => self.clipboard = Some((at, number, text)),
+            #[cfg(target_os = "macos")]
+            Event::Chosen(entry) => self.chosen(entry, g, ctx),
         }
+    }
+
+    /// Does what an entry of the menus at the top of the screen says.
+    #[cfg(target_os = "macos")]
+    fn chosen(&mut self, entry: Entry, g: &mut Windows, ctx: &Context) {
+        let last = g.main.settings.unwrap_or(Page::General);
+        let mut page = |shell: &mut Self, p| {
+            g.main.settings = Some(p);
+            shell.show_main(ctx);
+        };
+        let front = front();
+        match entry {
+            Entry::About => page(self, Page::About),
+            Entry::Settings => page(self, last),
+            Entry::Updates => {
+                page(self, Page::About);
+                g.s.updates.check(&g.s.engine, ctx, true);
+            }
+            Entry::Find => {
+                self.show_main(ctx);
+                g.main.find();
+            }
+            Entry::Quit => self.handle(Event::Quit, g, ctx),
+            Entry::Add => self.handle(Event::AddLink, g, ctx),
+            Entry::PauseAll => self.handle(Event::PauseOrResume, g, ctx),
+            Entry::Clear => g.s.send(Command::ClearFinished),
+            Entry::Do(act) => g.main.act(ctx, &g.s, act),
+            Entry::Problem => settings_pages::tell_us(&mut g.s, Topic::Problem),
+            Entry::Idea => settings_pages::tell_us(&mut g.s, Topic::Idea),
+            Entry::Minimise => _ = front.inspect(|w| win::minimise(w.1)),
+            Entry::Zoom => _ = front.inspect(|w| win::zoom(w.1)),
+            Entry::Close | Entry::Undo | Entry::Redo | Entry::Cut | Entry::Copy | Entry::Paste | Entry::SelectAll => {
+                let Some((window, _)) = front else { return };
+                let key = |key, with| {
+                    let modifiers = Modifiers::MAC_CMD | Modifiers::COMMAND | with;
+                    [true, false].map(|pressed| Input::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec()
+                };
+                let typed = match entry {
+                    Entry::Close => return ask_window(ctx, window, ViewportCommand::Close),
+                    // egui reads the clipboard.
+                    Entry::Paste => return ask_window(ctx, window, ViewportCommand::RequestPaste),
+                    Entry::Cut => vec![Input::Cut],
+                    Entry::Copy => vec![Input::Copy],
+                    Entry::Undo => key(Key::Z, Modifiers::NONE),
+                    Entry::Redo => key(Key::Z, Modifiers::SHIFT),
+                    _ => key(Key::A, Modifiers::NONE),
+                };
+                self.mac.typed.extend(typed.into_iter().map(|t| (window, t)));
+                ctx.request_repaint_of(window);
+            }
+        }
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    /// The menus at the top of the screen and the icon in the Dock.
+    #[cfg(target_os = "macos")]
+    fn follow_mac(&mut self, g: &Windows, ctx: &Context) {
+        let list = &g.s.snapshot.downloads;
+        if win::is_in_front(self.hwnd) {
+            self.mac.unseen = 0;
+        }
+        let (share, count) = dock(list, self.mac.unseen);
+        win::dock(share, count);
+        let Some(menus) = &mut self.mac.menus else { return };
+        let front = front();
+        let in_main = front.is_some_and(|w| w.0 == ViewportId::ROOT);
+        let small = front.and_then(|w| kit::lights_of(ctx, w.0));
+        let row = g.main.selected(ctx, &g.s.snapshot).filter(|_| in_main);
+        let typing = !in_main || ctx.text_edit_focused();
+        let runs = row.is_some_and(|d| matches!(d.state, State::Connecting | State::Downloading));
+        let (pause, all) = (if runs { "Pause" } else { "Resume" }, self.tray.as_ref().map(|t| (t.now.0 || t.now.1, t.all())));
+        menus.follow(|entry| -> Item {
+            let on = match entry {
+                Entry::Updates => g.s.updates.has_home() && !matches!(g.s.updates.step, update::Step::Checking | update::Step::Getting),
+                Entry::Undo | Entry::Redo | Entry::Cut | Entry::SelectAll => typing,
+                Entry::Copy => typing || row.is_some(),
+                Entry::Close => front.is_some(),
+                Entry::Minimise => small.is_some_and(|l| l.minimise),
+                Entry::Zoom => small.is_some_and(|l| l.zoom),
+                Entry::Do(Act::Pause) => {
+                    return (row.is_some_and(|d| !matches!(d.state, State::Finished | State::Checking)), Some(if row.is_some() { pause } else { "Pause" }));
+                }
+                Entry::Do(Act::First) => row.is_some_and(|d| d.state != State::Finished),
+                Entry::Do(_) => row.is_some(),
+                Entry::PauseAll => return all.map_or((false, None), |(on, name)| (on, Some(name))),
+                Entry::Clear => list.iter().any(|d| d.saved && d.state == State::Finished),
+                _ => true,
+            };
+            (on, None)
+        });
     }
 
     /// "Ask about links I copied". The clipboard is read here and nowhere else, except for a window
@@ -472,6 +629,10 @@ impl Shell {
             let news = was(d.id).is_none_or(|b| b.state != d.state) && !g.cards.is_deleted(d.id);
             if news && d.state == State::Finished {
                 g.cards.finish(d, g.s.settings.notify_finished, seen, win::is_in_front(self.hwnd));
+                #[cfg(target_os = "macos")]
+                {
+                    self.mac.unseen += 1;
+                }
                 ended = true;
             }
             ended |= news && matches!(d.state, State::Failed(_)) && was(d.id).is_some_and(is_active);
@@ -499,6 +660,10 @@ impl Shell {
         });
         if self.settings.as_ref().is_some_and(|old| old.start_with_windows != set.start_with_windows) {
             win::start_with_windows(set.start_with_windows);
+        }
+        #[cfg(target_os = "macos")]
+        if set.when_done == WhenDone::ShutDown && self.settings.as_ref().is_some_and(|old| old.when_done != set.when_done) {
+            win::may_shut_down();
         }
         if set.offer_copied && self.settings.as_ref().is_some_and(|old| !old.offer_copied) {
             // Not for what is there already. Reading it also keeps it out of the next start.
@@ -568,7 +733,11 @@ impl eframe::App for Shell {
         let running = g.s.snapshot.downloads.iter().find(|d| g.cards.running() == Some(d.id)).map(words::title);
         if let Some(t) = &mut self.tray {
             t.follow(&g.s.snapshot, running.as_ref().filter(|_| g.cards.in_tray()));
+            #[cfg(target_os = "macos")]
+            t.say(&g.s.snapshot, g.s.settings.speed_unit);
         }
+        #[cfg(target_os = "macos")]
+        self.follow_mac(g, ctx);
         let title = running.filter(|_| g.cards.is_progress()).or(g.cards.news().map(words::title)).unwrap_or(CARDS.into());
         match win::window(CARDS) {
             None => self.title = CARDS.into(),
@@ -600,6 +769,12 @@ impl eframe::App for Shell {
                 self.visible = false;
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                #[cfg(target_os = "macos")]
+                {
+                    // At once, or macOS would hide it in its own way.
+                    win::hide(self.hwnd);
+                    win::show_in_dock(false);
+                }
             } else {
                 self.quits.store(true, Relaxed);
             }
@@ -615,7 +790,8 @@ impl eframe::App for Shell {
         if ctx.global_style().animation_time != time {
             ctx.all_styles_mut(|s| s.animation_time = time);
         }
-        let minimised = ctx.input(|i| i.viewport().minimized) == Some(true);
+        // The Mac's window also counts as hidden while it is closed or behind other windows.
+        let minimised = ctx.input(|i| if kit::is_mac() { i.viewport().visible() == Some(false) } else { i.viewport().minimized == Some(true) });
         for (title, _) in SMALL.iter().zip([g.cards.is_open(), g.s.adding, g.s.setup.is_some(), g.s.updates.open, g.s.feedback.open]).filter(|w| w.1) {
             let window = win::window(title);
             // Closed from its taskbar button, or Connect was pressed again. egui does not run a minimised window,
@@ -649,6 +825,8 @@ impl eframe::App for Shell {
         if self.visible && ctx.input(|i| i.viewport().minimized) != Some(true) {
             g.main.show(ui, &mut g.s);
             g.s.copied.watch(&ctx);
+            #[cfg(target_os = "macos")]
+            place_buttons(&ctx, self.hwnd);
         }
         if self.hide_first {
             self.hide_first = false;
@@ -693,6 +871,8 @@ impl eframe::App for Shell {
     }
 
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
+        #[cfg(target_os = "macos")]
+        raw.events.extend(self.mac.typed.extract_if(.., |t| t.0 == raw.viewport_id).map(|t| t.1));
         let title = match raw.viewport_id {
             v if v == id(CARDS) => CARDS,
             v if v == id(ADD) => ADD,
@@ -731,12 +911,61 @@ fn id(title: &str) -> ViewportId {
     ViewportId::from_hash_of(title)
 }
 
+/// The window of ours that has the keyboard.
+#[cfg(target_os = "macos")]
+fn front() -> Option<(ViewportId, win::HWND)> {
+    let all = [(MAIN, ViewportId::ROOT)].into_iter().chain(SMALL.map(|t| (t, id(t))));
+    all.filter_map(|(title, id)| Some((id, win::window(title)?))).find(|w| win::is_in_front(w.1))
+}
+
+#[cfg(target_os = "macos")]
+fn ask_window(ctx: &Context, window: ViewportId, what: ViewportCommand) {
+    ctx.send_viewport_cmd_to(window, what);
+    ctx.request_repaint_of(window);
+}
+
+/// AppKit puts them back whenever it lays out the title bar, so this is for every frame.
+#[cfg(target_os = "macos")]
+fn place_buttons(ctx: &Context, w: win::HWND) {
+    if let Some(l) = kit::lights_of(ctx, ctx.viewport_id()) {
+        let zoom = ctx.zoom_factor();
+        win::place_buttons(w, l.left * zoom, l.middle * zoom);
+        win::allow_buttons(w, l.minimise, l.zoom);
+    }
+}
+
+/// The menus at the top of the screen, and the icon in the Dock.
+#[cfg(target_os = "macos")]
+fn menus(tell: mpsc::Sender<Event>, ctx: Context, quits: Arc<AtomicBool>) -> Option<MenuBar> {
+    let send = move |e| {
+        _ = tell.send(e);
+        ctx.request_repaint_of(ViewportId::ROOT);
+    };
+    let again = send.clone();
+    win::on_reopen(move || again(Event::Open));
+    win::plain_menus();
+    let menus = MenuBar::new(move |entry| {
+        if front().is_none() {
+            // A dialog of the system has the keyboard, and Swath waits for it. What is about one of our windows
+            // must not come true later, when the dialog has gone.
+            match entry {
+                _ if let Some(what) = entry.edits() => return win::edit(what),
+                Entry::Close | Entry::Minimise | Entry::Zoom | Entry::Do(_) => return,
+                _ => {}
+            }
+        }
+        // As in the menu of the tray icon.
+        quits.fetch_or(entry == Entry::Quit, Relaxed);
+        send(Event::Chosen(entry));
+    });
+    menus.ok()
+}
+
 impl Shell {
     /// A window of its own with its own repaints, so it works while the main window is hidden.
     fn small(&self, ctx: &Context, title: &'static str, height: f32, on_top: bool, draw: fn(&mut Ui, &mut Windows) -> bool) {
-        let window = ViewportBuilder::default()
+        let window = kit::frame(ViewportBuilder::default())
             .with_title(title)
-            .with_decorations(false)
             .with_resizable(false)
             // Hidden and without the keyboard, until the first frame is there and it is in its place.
             .with_visible(false)
@@ -763,9 +992,12 @@ impl Shell {
                 return;
             }
             let Some(hwnd) = hwnd else { return };
+            #[cfg(target_os = "macos")]
+            place_buttons(&ctx, hwnd);
             let height = small::height(&ctx).unwrap_or(height);
-            if !visible {
-                let (known, frames) = &mut g.seen[SMALL.iter().position(|t| *t == title).unwrap()];
+            let (known, frames) = &mut g.seen[SMALL.iter().position(|t| *t == title).unwrap()];
+            // While the person hides the whole app, the Mac calls every window visible, also a new one.
+            if !visible || *known != hwnd as isize {
                 if *known != hwnd as isize {
                     (*known, *frames) = (hwnd as isize, 0);
                     reader::connect(&ctx, id(title), hwnd);
@@ -798,10 +1030,18 @@ impl Shell {
             }
             if title == SETUP {
                 let folder = g.s.setup.as_ref().filter(|_| std::mem::take(&mut g.setup.pulls)).map(|x| x.folder.clone());
+                // The Mac's drag goes on when `drag_folder` is over, and egui hears nothing of the mouse meanwhile.
+                #[cfg(target_os = "macos")]
+                if g.setup.drags {
+                    g.setup.let_go = win::drag_ended();
+                    g.setup.drags = !g.setup.let_go;
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
                 drop(lock);
                 if let Some(folder) = folder {
                     win::drag_folder(hwnd, &folder);
-                    shared.lock().unwrap().setup.let_go = true;
+                    let setup = &mut shared.lock().unwrap().setup;
+                    (setup.let_go, setup.drags) = (!kit::is_mac(), kit::is_mac());
                     ctx.request_repaint();
                 }
             } else if std::mem::take(if is_card { &mut g.front_cards } else { &mut g.front_add }) {
@@ -857,20 +1097,41 @@ fn draw_setup(ui: &mut Ui, g: &mut Windows) -> bool {
     open
 }
 
+/// "2 downloads, 35.4 MB/s"
+#[cfg(any(target_os = "macos", test))]
+fn going_on(list: &[Download], unit: SpeedUnit) -> String {
+    let speed = || words::speed(list.iter().filter(|d| d.saved).map(|d| d.speed).sum(), unit);
+    match dock(list, 0).1 {
+        0 => "Nothing is downloading".into(),
+        1 => format!("1 download, {}", speed()),
+        n => format!("{n} downloads, {}", speed()),
+    }
+}
+
 impl Tray {
     fn new(tell: mpsc::Sender<Event>, ctx: Context, quits: Arc<AtomicBool>) -> Option<Self> {
         let menu = Menu::new();
         let item = |name: &str| MenuItem::new(name, true, None);
-        let (open, add, pause, quit) = (item("Open Swath"), item("Add a link"), item("Pause all"), item("Quit"));
+        let (open, add, pause, quit) = (item("Open Swath"), item(here("Add a link")), item(here("Pause all")), item(here("Quit")));
         let line = PredefinedMenuItem::separator();
+        #[cfg(target_os = "macos")]
+        let news = MenuItem::new("", false, None);
+        #[cfg(target_os = "macos")]
+        menu.append_items(&[&news, &PredefinedMenuItem::separator()]).ok()?;
         menu.append_items(&[&open, &add, &pause, &line, &quit]).ok()?;
         let size = win::tray_icon_size();
-        let icon = tray_icon::Icon::from_rgba(mark::icon(size), size, size).ok()?;
-        let icon = TrayIconBuilder::new()
+        let picture = if kit::is_mac() { mark::bars(size) } else { mark::icon(size) };
+        let picture = tray_icon::Icon::from_rgba(picture, size, size).ok()?;
+        let icon = TrayIconBuilder::new();
+        // macOS gives it the colour that the menu bar needs.
+        #[cfg(target_os = "macos")]
+        let icon = icon.with_icon_templated(picture);
+        #[cfg(not(target_os = "macos"))]
+        let icon = icon.with_icon(picture);
+        let icon = icon
             .with_tooltip("Swath")
-            .with_icon(icon)
             .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
+            .with_menu_on_left_click(kit::is_mac())
             .build()
             .ok()?;
 
@@ -882,7 +1143,9 @@ impl Tray {
         // The second click of a double click is not one more.
         let last = Mutex::new(None);
         TrayIconEvent::set_event_handler(Some(move |e| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e
+                && !kit::is_mac()
+            {
                 let before = last.lock().unwrap().replace(Instant::now());
                 if before.is_none_or(|t| t.elapsed() > win::double_click()) {
                     clicked(Event::Tray);
@@ -891,7 +1154,7 @@ impl Tray {
         }));
         let ids = [open.id().clone(), add.id().clone(), pause.id().clone(), quit.id().clone()];
         MenuEvent::set_event_handler(Some(Arc::new(move |e| match ids.iter().position(|i| *i == e.id) {
-            Some(0) => send(Event::Open),
+            Some(0) => send(if kit::is_mac() { Event::Tray } else { Event::Open }),
             Some(1) => send(Event::AddLink),
             Some(2) => send(Event::PauseOrResume),
             Some(3) => {
@@ -902,7 +1165,23 @@ impl Tray {
             _ => {}
         })));
         let now = (true, false);
+        #[cfg(target_os = "macos")]
+        return Some(Self { icon, tooltip: String::new(), news, pause, now });
+        #[cfg(not(target_os = "macos"))]
         Some(Self { icon, tooltip: String::new(), pause, now })
+    }
+
+    /// The entry for everything at once.
+    fn all(&self) -> &'static str {
+        here(if self.now.0 || !self.now.1 { "Pause all" } else { "Resume all" })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn say(&self, s: &Snapshot, unit: SpeedUnit) {
+        let news = going_on(&s.downloads, unit);
+        if self.news.text() != news {
+            self.news.set_text(news);
+        }
     }
 
     /// `running`: the download whose window is in the tray.
@@ -917,7 +1196,7 @@ impl Tray {
         let now = (any(words::can_pause), any(|d| d.state == State::Paused));
         if self.now != now {
             self.now = now;
-            self.pause.set_text(if now.0 || !now.1 { "Pause all" } else { "Resume all" });
+            self.pause.set_text(self.all());
             self.pause.set_enabled(now.0 || now.1);
         }
     }
@@ -931,6 +1210,22 @@ mod tests {
     fn only_questions_from_before_come_back_with_the_window() {
         let d = |id, saved| Download { id, saved, ..words::sample("https://a.org/file.zip") };
         assert_eq!(unanswered(&[d(4, true), d(3, false), d(2, true), d(1, false)]), [1, 3]);
+    }
+
+    #[test]
+    fn the_dock_shows_what_runs_and_then_what_is_new() {
+        let d = |state, done, size| Download { state, done, size, speed: 2_000_000, ..words::sample("") };
+        let done = d(State::Finished, 100, Some(100));
+        assert_eq!(dock(&[], 0), (None, 0));
+        assert_eq!(dock(&[done.clone(), d(State::Paused, 1, Some(9))], 1), (None, 1));
+        let two = [d(State::Downloading, 100, Some(100)), d(State::Connecting, 24, Some(100)), d(State::Waiting, 0, Some(900)), done];
+        assert_eq!(dock(&two, 1), (Some(0.62), 2));
+        assert_eq!(dock(&[d(State::Downloading, 5, None)], 0), (None, 1), "nobody knows how large it is");
+        assert_eq!(dock(&[Download { saved: false, ..two[0].clone() }], 0), (None, 0), "it has no answer yet");
+
+        assert_eq!(going_on(&two[..2], SpeedUnit::MBps), "2 downloads, 4.0 MB/s");
+        assert_eq!(going_on(&two[..1], SpeedUnit::Mbps), "1 download, 16 Mbps");
+        assert_eq!(going_on(&two[2..3], SpeedUnit::MBps), "Nothing is downloading");
     }
 
     #[test]

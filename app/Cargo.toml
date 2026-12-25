@@ -15,7 +15,7 @@ required-features = ["demo"]
 
 [features]
 default = ["real"]
-real = ["dep:swath-engine", "dep:swath-link", "dep:tray-icon", "dep:accesskit_windows"]
+real = ["dep:swath-engine", "dep:swath-link", "dep:tray-icon", "dep:accesskit_windows", "dep:accesskit_macos"]
 # Windows with made-up content, without engine or browser link.
 demo = []
 
@@ -31,6 +31,22 @@ tray-icon = { version = "0.29", optional = true }
 url = "2"
 # Already here through eframe. For a screenshot that is pasted into the feedback form.
 png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
 # Screen readers for the small windows; eframe brings it along anyway, for the main window.
 accesskit_windows = { version = "0.35", optional = true }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Here already, through eframe, which does not pass on the choice to start unseen.
+winit = { version = "0.30", default-features = false }
+# All of these are here already, through eframe.
+accesskit_macos = { version = "0.27", optional = true }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-quartz-core", "NSAccessibility", "NSAlert", "NSAnimation", "NSAnimationContext", "NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSColor", "NSColorSpace", "NSControl", "NSDockTile", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSImageView", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSUserInterfaceItemIdentification", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = "0.3"
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CALayer"] }
+libc = "0.2"
+# Checks who signed an update. Windows brings this along, macOS has it only in frameworks without a crate here.
+p256 = { version = "0.13", features = ["ecdsa"] }

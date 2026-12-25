@@ -1,9 +1,19 @@
-//! Keeps the pipe to one Windows account.
-use std::{ffi::OsStr, io, os::windows::ffi::OsStrExt, ptr::null_mut, slice};
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+//! The pipe on Windows, kept to one account.
+use std::{
+    ffi::OsStr,
+    io, mem,
+    os::windows::{ffi::OsStrExt, io::AsRawHandle},
+    ptr::null_mut,
+    slice,
+    time::Duration,
+};
+use tokio::{
+    net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions},
+    time::sleep,
+};
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, LocalFree},
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, HANDLE, LocalFree},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -12,17 +22,87 @@ use windows_sys::{
             GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
             TokenUser,
         },
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        System::{
+            Pipes::GetNamedPipeServerProcessId,
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+        UI::WindowsAndMessaging::AllowSetForegroundWindow,
     },
     core::BOOL,
 };
+
+pub type Stream = NamedPipeServer;
+
+pub struct Listener {
+    name: String,
+    /// Waits for the next client.
+    pipe: NamedPipeServer,
+}
+
+/// `SWATH_PIPE` may be a bare name or a full path.
+pub fn pipe_name() -> String {
+    let name = std::env::var("SWATH_PIPE")
+        .unwrap_or_else(|_| format!("swath-{}", std::env::var("USERNAME").unwrap_or_default()));
+    if name.starts_with('\\') { name } else { format!(r"\\.\pipe\{name}") }
+}
+
+/// None: another process has it.
+pub fn listen(name: &str) -> io::Result<Option<Listener>> {
+    match create_pipe(name, true) {
+        Ok(pipe) => Ok(Some(Listener { name: name.into(), pipe })),
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+impl Listener {
+    pub async fn accept(&mut self) -> Stream {
+        while self.pipe.connect().await.is_err() {
+            // The client left before we got to it.
+            let _ = self.pipe.disconnect();
+            sleep(Duration::from_millis(20)).await;
+        }
+        // The next instance comes before the answer, so the name never disappears.
+        let next = loop {
+            match create_pipe(&self.name, false) {
+                Ok(next) => break next,
+                Err(_) => sleep(Duration::from_millis(100)).await,
+            }
+        };
+        mem::replace(&mut self.pipe, next)
+    }
+}
+
+pub async fn connect(name: &str) -> io::Result<NamedPipeClient> {
+    let pipe = loop {
+        // Tokio's default lets the server identify us, not act as us.
+        match ClientOptions::new().open(name) {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => sleep(Duration::from_millis(10)).await,
+            opened => break opened?,
+        }
+    };
+    let handle = pipe.as_raw_handle();
+    // Another account could have taken the name first, and offers carry cookies.
+    if of(handle)? != me()? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    // We are close to the person's click; the app needs our word to come to the front.
+    // Windows may refuse, then the app flashes in the taskbar.
+    unsafe {
+        let mut app = 0;
+        if GetNamedPipeServerProcessId(handle, &mut app) != 0 {
+            AllowSetForegroundWindow(app);
+        }
+    }
+    Ok(pipe)
+}
 
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
 
 /// `first`: fail with "access denied" when the name is taken.
-pub fn create_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+fn create_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
     let me = me()?;
     // Owned by this account, and nobody else may open it.
     let rules = wide(format!("O:{me}D:P(A;;GA;;;{me})"));
@@ -49,7 +129,7 @@ pub fn create_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
 }
 
 /// The account this process runs as.
-pub fn me() -> io::Result<String> {
+fn me() -> io::Result<String> {
     unsafe {
         let mut token = null_mut();
         check(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token))?;
@@ -68,7 +148,7 @@ pub fn me() -> io::Result<String> {
 }
 
 /// The account that made a pipe.
-pub fn of(pipe: HANDLE) -> io::Result<String> {
+fn of(pipe: HANDLE) -> io::Result<String> {
     unsafe {
         let (mut owner, mut descriptor) = (null_mut(), null_mut());
         let error = GetSecurityInfo(

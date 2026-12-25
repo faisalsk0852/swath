@@ -1,6 +1,9 @@
 //! Screen readers for the small windows. eframe connects them to the main window only.
 // shortcut: goes away once eframe calls `init_accesskit` for every window.
 use crate::win;
+#[cfg(target_os = "macos")]
+use accesskit_macos::SubclassingAdapter;
+#[cfg(windows)]
 use accesskit_windows::{HWND, SubclassingAdapter};
 use eframe::egui::{
     Context, Event, FullOutput, Plugin, RawInput, ViewportId,
@@ -20,7 +23,11 @@ pub fn connect(ctx: &Context, id: ViewportId, hwnd: win::HWND) {
     let to = Window(ctx.clone(), id);
     let old = ADAPTERS.with_borrow_mut(|a| a.remove(&id));
     drop(old);
+    #[cfg(windows)]
     let new = SubclassingAdapter::new(HWND(hwnd), to.clone(), to);
+    // It keeps the view inside the window until the next one comes.
+    #[cfg(target_os = "macos")]
+    let new = unsafe { SubclassingAdapter::for_window(hwnd, to.clone(), to) };
     ADAPTERS.with_borrow_mut(|a| a.insert(id, new));
 }
 
@@ -53,6 +60,11 @@ impl Plugin for Reader {
 
     fn input_hook(&mut self, _: &Context, input: &mut RawInput) {
         self.0 = input.viewport_id;
+        // Windows tells the adapter itself which window has the keyboard.
+        #[cfg(target_os = "macos")]
+        if let Some(news) = ADAPTERS.with_borrow_mut(|a| a.get_mut(&self.0)?.update_view_focus_state(input.focused)) {
+            news.raise();
+        }
         let mine = ASKED.lock().unwrap().extract_if(.., |(id, _)| *id == self.0).map(|(_, r)| r).collect::<Vec<_>>();
         input.events.extend(mine.into_iter().map(Event::AccessKitActionRequest));
     }

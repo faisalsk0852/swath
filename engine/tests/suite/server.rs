@@ -555,7 +555,7 @@ fn the_server_itself() {
     let s = Server::new();
     let f = File::new(3_000_001);
     let curl = |args: &[&str], url: &str| {
-        let out = std::process::Command::new("curl.exe").args(["-s", "-S", "-m", "10", "-i"]).args(args).arg(url).output().unwrap();
+        let out = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" }).args(["-s", "-S", "-m", "10", "-i"]).args(args).arg(url).output().unwrap();
         let at = out.stdout.windows(4).position(|w| w == b"\r\n\r\n").map_or(out.stdout.len(), |i| i + 4);
         (String::from_utf8_lossy(&out.stdout[..at]).to_lowercase(), out.stdout[at..].to_vec(), out.status.code().unwrap())
     };

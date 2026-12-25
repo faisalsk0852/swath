@@ -12,9 +12,8 @@ use std::{
     },
     time::Duration,
 };
-use windows_sys::Win32::Foundation::ERROR_DISK_FULL;
 
-/// A root certificate (DER) that engines started from now on trust, on top of Windows' own.
+/// A root certificate (DER) that engines started from now on trust, on top of the system's own.
 pub static ROOT: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 /// This computer has no connection, as far as `offline.test` is concerned.
 pub static OFFLINE: AtomicBool = AtomicBool::new(false);
@@ -73,7 +72,7 @@ pub fn room(path: &Path) -> Option<u64> {
 pub fn write(path: &Path, n: u64) -> io::Result<()> {
     let mut all = ROOM.lock().unwrap();
     let Some((_, left)) = all.iter_mut().find(|r| path.starts_with(&r.0)) else { return Ok(()) };
-    *left = left.checked_sub(n).ok_or(io::Error::from_raw_os_error(ERROR_DISK_FULL as i32))?;
+    *left = left.checked_sub(n).ok_or(io::Error::from_raw_os_error(crate::os::FULL[0]))?;
     Ok(())
 }
 
@@ -90,4 +89,38 @@ pub fn recycle(path: &Path) -> Option<io::Result<()>> {
 
 pub fn minute(data_dir: &Path) -> Option<u16> {
     CLOCK.lock().unwrap().as_ref()?.get(data_dir).copied()
+}
+
+/// Holds a file as some virus scanners do: others may read and write it, but not delete or rename it.
+#[cfg(windows)]
+pub fn hold(p: &Path) -> io::Result<Locked> {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::File::options().read(true).share_mode(3).open(p)
+}
+
+#[cfg(windows)]
+pub type Locked = fs::File;
+
+/// On the Mac an open file is in nobody's way. What comes closest is "Locked" in Finder, which also keeps
+/// everybody from opening the file to write.
+#[cfg(target_os = "macos")]
+pub fn hold(p: &Path) -> io::Result<Locked> {
+    let locked = Locked(std::ffi::CString::new(p.as_os_str().as_encoded_bytes())?);
+    locked.set(libc::UF_IMMUTABLE).map(|_| locked)
+}
+
+#[cfg(target_os = "macos")]
+pub struct Locked(std::ffi::CString);
+#[cfg(target_os = "macos")]
+impl Locked {
+    fn set(&self, flags: u32) -> io::Result<()> {
+        // SAFETY: the path ends in zero.
+        if unsafe { libc::chflags(self.0.as_ptr(), flags) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        _ = self.set(0);
+    }
 }

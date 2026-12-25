@@ -153,6 +153,12 @@ test('leaves GitHub alone for as long as it asks', async () => {
   assert.equal((await post(send, report()))[0], 200);
 });
 
+test('a Mac says so', async () => {
+  assert.equal((await post(send, report({ windows: undefined, macos: '15.5' })))[0], 200);
+  assert.match(github.entries[0].body, /Sent with Swath 0\.1\.4 on macOS 15\.5\.$/);
+  assert.equal((await post(send, report({ windows: undefined })))[0], 400);
+});
+
 test('the same report twice is one entry', async () => {
   const [again, before] = [report({ text: 'It broke\nagain' }), github.entries.length];
   const first = await post(send, again);

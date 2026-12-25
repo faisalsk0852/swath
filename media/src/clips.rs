@@ -1,4 +1,5 @@
 //! Video for tests, made on this computer and cut up the way websites do. Panics when something goes wrong.
+#[cfg(any(test, not(windows)))]
 use crate::{aac::Sound, mp4::Format};
 #[cfg(not(windows))]
 use crate::{join::Data, mp4::Reader};

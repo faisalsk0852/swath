@@ -17,7 +17,7 @@ impl Engine {
     /// The newest version that the server has, from GitHub's address for it. Blocks, so not for the window's thread.
     pub fn newest(&self, api: &str) -> Result<Release, Why> {
         let body = self.get(api, NEWS, |_| true)?;
-        release(&body).ok_or_else(|| Why::Other("The answer of the server makes no sense.".into()))
+        release(&body)
     }
 
     /// A small file as it is, at most `most` bytes. `step` hears how much is there, and false from it ends this.
@@ -48,21 +48,29 @@ fn zip_name(version: &str) -> String {
     format!("Swath-{version}{}.zip", if cfg!(target_os = "macos") { "-mac" } else { "" })
 }
 
-/// From GitHub's answer. None when the two files of a version are not there.
-fn release(body: &[u8]) -> Option<Release> {
-    let v: Value = serde_json::from_slice(body).ok()?;
-    let version = v["tag_name"].as_str()?.trim_start_matches('v').to_owned();
-    Release::parts(&version)?;
-    let file = |name: String| v["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(&name));
-    let name = zip_name(&version);
-    let zip = file(name.clone())?;
+/// From GitHub's answer. NotFound when this version has no file for this system.
+fn release(body: &[u8]) -> Result<Release, Why> {
+    let v: Value = serde_json::from_slice(body).unwrap_or_default();
+    let version = v["tag_name"].as_str().unwrap_or_default().trim_start_matches('v');
+    let files = v["assets"].as_array().filter(|_| Release::parts(version).is_some()).ok_or_else(nonsense)?;
+    let file = |name: &str| files.iter().find(|a| a["name"].as_str() == Some(name));
+    let name = zip_name(version);
+    let zip = file(&name).ok_or(Why::NotFound)?;
+    signed(&v, version, zip, file(&(name + ".sig"))).ok_or_else(nonsense)
+}
+
+fn nonsense() -> Why {
+    Why::Other("The answer of the server makes no sense.".into())
+}
+
+fn signed(v: &Value, version: &str, zip: &Value, signature: Option<&Value>) -> Option<Release> {
     let link = |a: &Value| a["browser_download_url"].as_str().map(str::to_owned);
     Some(Release {
         size: zip["size"].as_u64()?,
         zip: link(zip)?,
-        signature: link(file(name + ".sig")?)?,
+        signature: link(signature?)?,
         notes: notes(v["body"].as_str().unwrap_or_default()),
-        version,
+        version: version.to_owned(),
     })
 }
 
@@ -106,9 +114,13 @@ mod tests {
         let (ours, theirs) = ("Swath-0.2.0.zip", "Swath-0.2.0-mac.zip");
         let (ours, theirs) = if cfg!(windows) { (ours, theirs) } else { (theirs, ours) };
         assert_eq!(zip_name("0.2.0"), ours);
-        for (tag, name) in [("0.2", &*zip_name("0.2")), ("v0.2.0", &zip_name("0.3.0")), ("../x", &zip_name("../x")), ("v0.2.0", theirs)] {
-            assert!(release(answer(tag, name).as_bytes()).is_none(), "{tag}");
+        for (tag, name) in [("0.2", zip_name("0.2")), ("../x", zip_name("../x"))] {
+            assert!(matches!(release(answer(tag, &name).as_bytes()), Err(Why::Other(_))), "{tag}");
         }
-        assert!(release(b"<html>").is_none());
+        assert!(matches!(release(b"<html>"), Err(Why::Other(_))));
+        let unsigned = answer("v0.2.0", ours).replace(".sig", ".txt");
+        assert!(matches!(release(unsigned.as_bytes()), Err(Why::Other(_))));
+        // A version for the other system only is nothing new here, and no fault.
+        assert_eq!(release(answer("v0.2.0", theirs).as_bytes()), Err(Why::NotFound));
     }
 }

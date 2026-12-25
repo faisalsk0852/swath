@@ -441,6 +441,8 @@ fn folder_becomes_read_only() {
     check(&e.path(), &g);
     fs::remove_dir_all(free).unwrap();
     drop(lock);
+    // The server notices late that a connection has gone.
+    until(5.0, "nobody loads", || (s.live("/f.bin") == 0).then_some(()));
     let sent = s.sent("/f.bin");
     again(&rig, Command::Resume(id));
     rig.finish(id, 20.0, &f);

@@ -1942,6 +1942,7 @@ mod tests {
         /// What a screen reader gets, in its order: role, name, words, place.
         said: Vec<String>,
         /// The text for the clipboard.
+        #[cfg_attr(not(feature = "demo"), allow(dead_code))]
         copied: Option<String>,
         wait: Duration,
     }

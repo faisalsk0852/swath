@@ -546,6 +546,10 @@ impl Shell {
         if win::is_in_front(self.hwnd) {
             self.mac.unseen = 0;
         }
+        let small = g.cards.is_open() || g.s.adding || g.s.setup.is_some() || g.s.updates.open || g.s.feedback.open;
+        if win::come_back(small, self.visible) {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
         let (share, count) = dock(list, self.mac.unseen);
         win::dock(share, count);
         let Some(menus) = &mut self.mac.menus else { return };
@@ -964,6 +968,10 @@ fn menus(tell: mpsc::Sender<Event>, ctx: Context, quits: Arc<AtomicBool>) -> Opt
 impl Shell {
     /// A window of its own with its own repaints, so it works while the main window is hidden.
     fn small(&self, ctx: &Context, title: &'static str, height: f32, on_top: bool, draw: fn(&mut Ui, &mut Windows) -> bool) {
+        #[cfg(target_os = "macos")]
+        if win::window(title).is_none() {
+            win::come_along();
+        }
         let window = kit::frame(ViewportBuilder::default())
             .with_title(title)
             .with_resizable(false)

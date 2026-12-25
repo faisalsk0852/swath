@@ -14,7 +14,22 @@ server=$!
 sleep 2
 link="http://127.0.0.1:$(cat "$work/port")"
 
-press() { osascript -e "tell application \"System Events\" to key code $1 $2"; }
+# go <number of the desktop> [new]: through Mission Control, as a person does it. "new" makes one first.
+go() {
+  open -a "Mission Control"
+  sleep 2
+  osascript 2>&1 <<X
+tell application "System Events" to tell process "Dock"
+  set bar to group "Spaces Bar" of group 1 of group "Mission Control"
+  if "${2:-}" is "new" then
+    click (first button of bar)
+    delay 1
+  end if
+  click button $1 of list 1 of bar
+end tell
+X
+  sleep 2
+}
 
 # start <how it was before> <settings> [arguments]
 start() {
@@ -39,7 +54,7 @@ offer() {
 comes() {
   start "$3" '{"base_dir":"FILES","notify_finished":false}' "${@:4}"
   case $2 in
-    desktop) press 124 "using control down"; sleep 2 ;;
+    desktop) go 2 ;;
     full) "$work/look" cover & other=$!; sleep 6 ;;
   esac
   local before after
@@ -57,7 +72,7 @@ comes() {
   kill "$pid" $other 2>/dev/null
   other=
   sleep 2
-  [ "$2" != desktop ] || { press 123 "using control down"; sleep 2; }
+  [ "$2" != desktop ] || go 1
 }
 
 # flickers <name> <how it was before>
@@ -75,36 +90,18 @@ flickers() {
   sleep 1
 }
 
-flickers buttons-before move
 flickers buttons ""
 
-comes beside-full-before full move
 comes beside-full full ""
 comes beside-full-agent full agent
+comes beside-full-back full back
 comes beside-full-menu-bar full "" --background
 
-# A second desktop, through Mission Control as a person makes it.
-made=$(osascript 2>&1 <<'X'
-tell application "System Events"
-  key code 126 using control down
-  delay 3
-  tell process "Dock"
-    repeat with e in (entire contents of group "Mission Control")
-      try
-        if description of e contains "add desktop" then
-          click e
-          exit repeat
-        end if
-      end try
-    end repeat
-  end tell
-  delay 2
-  key code 53
-end tell
-X
-)
-sleep 2
-note "Second desktop: ${made:-made}"
-comes other-desktop-before desktop move
+made=$(go 2 new)
+note "Second desktop: $made"
+screencapture -x "$to/second-desktop.png"
+case $made in *rror*) open -a "Mission Control"; sleep 2; note "$(osascript -e 'tell application "System Events" to tell process "Dock" to get entire contents of group "Mission Control"' 2>&1 | cut -c1-3000)"; osascript -e 'tell application "System Events" to key code 53' ;; esac
+go 1 >/dev/null
 comes other-desktop desktop ""
+comes other-desktop-all desktop all
 exit $failed

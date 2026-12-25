@@ -636,7 +636,7 @@ pub fn cloak(w: HWND, on: bool) {
     }
 }
 
-/// A test run can go back to how it was: "move", and for the title too, or try "agent".
+/// A test run can try other ways: "all" never leaves the Dock, "agent" always does, "back" returns to it soon.
 fn before() -> &'static str {
     static HOW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| std::env::var("SWATH_BEFORE").ok().filter(|_| is_test()).unwrap_or_default());
     &HOW
@@ -646,11 +646,7 @@ fn before() -> &'static str {
 /// is not enough, macOS does that only for a program that is in front.
 pub fn keep_picture(w: HWND) {
     if let Some(w) = ns(w) {
-        if before() == "agent" {
-            app().inspect(|a| _ = a.setActivationPolicy(NSApplicationActivationPolicy::Accessory));
-        }
-        let where_ = if before() == "move" { NSWindowCollectionBehavior::MoveToActiveSpace } else { NSWindowCollectionBehavior::CanJoinAllSpaces };
-        w.setCollectionBehavior(where_ | NSWindowCollectionBehavior::FullScreenAuxiliary);
+        w.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
         BACK.get().inspect(|c| w.setBackgroundColor(Some(&color(*c))));
     }
 }
@@ -809,10 +805,8 @@ pub fn raise(w: HWND) {
 pub fn set_title(w: HWND, title: &str) {
     let Some(w) = ns(w) else { return };
     w.setTitle(&NSString::from_str(title));
-    if before() != "move" {
-        // AppKit lays out the title bar anew, and its own places would be seen until our next frame.
-        keep_buttons(&w);
-    }
+    // AppKit lays out the title bar anew, and its own places would be seen until our next frame.
+    keep_buttons(&w);
 }
 
 /// Brings a window to the front with the keyboard. When macOS refuses, the window still comes above the others,
@@ -1037,6 +1031,35 @@ pub fn show_in_dock(on: bool) {
         // A new icon has to be drawn again.
         DOCK.set((None, 0, None));
     }
+}
+
+thread_local! {
+    /// Since when Swath is out of the Dock for a small window.
+    static AWAY: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Before a small window is made. Beside another program that fills the screen macOS shows only windows of programs that
+/// are not in the Dock.
+pub fn come_along() {
+    let Some(app) = app().filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular) else { return };
+    let full = app.currentSystemPresentationOptions().contains(NSApplicationPresentationOptions::FullScreen);
+    if full && before() != "all" || matches!(before(), "agent" | "back") {
+        show_in_dock(false);
+        AWAY.set(Some(Instant::now()));
+    }
+}
+
+/// Back into the Dock, once no small window is there any more. True as long as that is still to come.
+pub fn come_back(small: bool, main: bool) -> bool {
+    let Some(since) = AWAY.get() else { return false };
+    if small && !(before() == "back" && since.elapsed() > Duration::from_secs(1)) {
+        return true;
+    }
+    AWAY.set(None);
+    if main {
+        show_in_dock(true);
+    }
+    false
 }
 
 /// Calls `f` when somebody clicks the icon in the Dock, or starts Swath once more: macOS makes no second process then.

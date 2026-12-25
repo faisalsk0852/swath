@@ -10,7 +10,7 @@ code=${PIPESTATUS[0]}
   grep -nE -A 14 '^error|panicked at|^thread .* panicked|::error' "$log" | head -c 14000
   printf '\n--- the end ---\n'
   tail -n 45 "$log"
-} | sed $'s/\x1b\\[[0-9;]*m//g' > "$log.short"
+} | sed $'s/\x1b\\[[0-9;]*m//g' | cut -c1-400 > "$log.short"
 # GitHub cuts a note after 4096 letters and shows ten for each step.
 split -b 3300 -a 1 "$log.short" "$log.part."
 for part in "$log".part.*; do

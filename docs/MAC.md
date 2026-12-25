@@ -49,6 +49,10 @@ Swath has no paid certificate, so macOS stops it once after a download with a br
 - One line in Terminal: `tools/mac/install.sh`, loaded with `curl`. Files that Terminal loads get no mark, so macOS asks nothing.
 - Or drag Swath into Applications, then once `xattr -dr com.apple.quarantine /Applications/Swath.app`.
 
+## What macOS forbids
+
+- Since version 27 the folders of other apps in `~/Library/Application Support` are protected, also when the app is not installed. The four folders `NativeMessagingHosts` of Chrome, Edge, Brave and Firefox are the exception. So Swath tells only those browsers about itself that are installed.
+
 ## Not in it
 
 Safari: an extension for it has to be an app of its own, made with Xcode.

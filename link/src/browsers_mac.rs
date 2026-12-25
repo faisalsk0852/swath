@@ -72,17 +72,24 @@ fn process(id: i32) -> Option<(String, SystemTime)> {
 /// Nothing goes to the data folder here: the browsers look for the file itself, by its name.
 pub fn register(host_exe: &Path, _data_dir: &Path) -> io::Result<()> {
     let home = env::home_dir().ok_or(io::ErrorKind::NotFound)?;
-    register_under(&home.join("Library/Application Support"), host_exe)
+    // Only browsers that are there: since version 27 macOS lets nobody make the folder of an app that is missing. One
+    // that comes later has its turn at the next start of Swath, or with "Connect".
+    let there = Browser::ALL.into_iter().filter(|b| find(*b).is_some());
+    register_under(&home.join("Library/Application Support"), host_exe, there)
 }
 
-fn register_under(root: &Path, host_exe: &Path) -> io::Result<()> {
-    // Also for a browser that is not there yet, so that it works as soon as it is.
-    for browser in Browser::ALL {
+/// One browser that fails does not stop the others. The error names the folder.
+fn register_under(root: &Path, host_exe: &Path, browsers: impl Iterator<Item = Browser>) -> io::Result<()> {
+    let mut result = Ok(());
+    for browser in browsers {
         let folder = root.join(["Google/Chrome", "Microsoft Edge", "Mozilla"][browser as usize]).join("NativeMessagingHosts");
-        fs::create_dir_all(&folder)?;
-        fs::write(folder.join(format!("{HOST}.json")), manifest(browser, host_exe))?;
+        let write = || fs::write(folder.join(format!("{HOST}.json")), manifest(browser, host_exe));
+        // Tried first, because the folder is mostly there already.
+        if let Err(e) = write().or_else(|_| fs::create_dir_all(&folder).and_then(|()| write())) {
+            result = Err(io::Error::new(e.kind(), format!("macOS does not let Swath write to {}: {e}", folder.display())));
+        }
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]
@@ -95,8 +102,8 @@ mod tests {
     fn registers_all_three_twice() {
         let root = env::temp_dir().join(format!("swath-register-{}", std::process::id()));
         let host = Path::new("/Applications/Swäth.app/Contents/MacOS/swath-host");
-        register_under(&root, Path::new("/old")).unwrap();
-        register_under(&root, host).unwrap();
+        register_under(&root, Path::new("/old"), Browser::ALL.into_iter()).unwrap();
+        register_under(&root, host, Browser::ALL.into_iter()).unwrap();
 
         let origin = format!("chrome-extension://{CHROMIUM_ID}/");
         for (file, who, extension) in [
@@ -109,6 +116,20 @@ mod tests {
             assert_eq!(json["type"], "stdio");
             assert_eq!(json["path"], host.to_str().unwrap());
             assert_eq!(json[who], json!([extension]));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn one_browser_does_not_stop_the_others() {
+        let root = env::temp_dir().join(format!("swath-refused-{}", std::process::id()));
+        fs::create_dir_all(root.join("Mozilla")).unwrap();
+        // Stands in for a folder that macOS protects.
+        fs::write(root.join("Microsoft Edge"), "no folder").unwrap();
+        let error = register_under(&root, Path::new("/host"), Browser::ALL.into_iter()).unwrap_err().to_string();
+        assert!(error.contains("Microsoft Edge/NativeMessagingHosts"), "{error}");
+        for there in ["Google/Chrome", "Mozilla"] {
+            assert!(root.join(there).join("NativeMessagingHosts/app.swath.host.json").is_file(), "{there}");
         }
         fs::remove_dir_all(root).unwrap();
     }

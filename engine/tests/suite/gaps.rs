@@ -1290,6 +1290,7 @@ fn a_limit_is_shared() {
 }
 
 /// CPU time of this process.
+#[cfg(windows)]
 fn cpu() -> f64 {
     #[repr(C)]
     #[derive(Default, Clone, Copy)]
@@ -1304,6 +1305,18 @@ fn cpu() -> f64 {
     assert!(unsafe { GetProcessTimes(-1, a, b, k, u) } != 0);
     let secs = |t: Time| ((t.1 as u64) << 32 | t.0 as u64) as f64 / 1e7;
     secs(t[2]) + secs(t[3])
+}
+
+#[cfg(unix)]
+fn cpu() -> f64 {
+    // SAFETY: all zeros is a valid value, and the place is valid.
+    let u = unsafe {
+        let mut u: libc::rusage = std::mem::zeroed();
+        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, &mut u), 0);
+        u
+    };
+    let secs = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+    secs(u.ru_utime) + secs(u.ru_stime)
 }
 
 #[test]

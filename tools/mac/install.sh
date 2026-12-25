@@ -7,7 +7,7 @@ set -eu
 
 home=https://github.com/faisalsk0852/swath
 # The public half of the key that signs every version, the same as KEY in app/src/update.rs.
-key=129b02a397cc0a871124b6d0c86afcb19c607a15c2f3296fe3fc3c37665c8e49a33631bc9b6c09b1575940439d4d322c5ad2ade3f018d5e83628bf47dcd7278c
+key='129b02a397cc0a871124b6d0c86afcb19c607a15c2f3296fe3fc3c37665c8e49a33631bc9b6c09b1575940439d4d322c5ad2ade3f018d5e83628bf47dcd7278c'
 
 stop() { echo "$1" >&2; exit 1; }
 load() { curl -fL --proto '=https' --proto-redir '=https' "$@"; }

@@ -9,10 +9,12 @@ use crate::{
 };
 use eframe::egui::{
     Align2, Color32, ColorImage, Context, CursorIcon, Event, EventFilter, FocusDirection, Frame, Id as UiId, Key, KeyboardShortcut, Modifiers, PointerButton,
-    Popup, PopupCloseBehavior, RawInput, Rect, RectAlign, Response, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextBuffer, TextEdit, Tooltip, Ui, UiBuilder, Vec2,
+    Popup, PopupCloseBehavior, RawInput, Rect, RectAlign, Response, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextBuffer, TextEdit, TextFormat, Tooltip, Ui, UiBuilder, Vec2,
     ViewportCommand, ViewportEvent, ViewportId, WidgetInfo,
     epaint::{ClippedShape, RectShape, RoundedRect, tessellator::path::rounded_rectangle},
-    pos2, vec2,
+    pos2,
+    text::LayoutJob,
+    vec2,
 };
 use std::{
     collections::VecDeque,
@@ -1198,6 +1200,7 @@ fn write(ui: &mut Ui, id: UiId, s: &mut Shared) -> bool {
 
 /// Several lines, and Enter begins a new one.
 fn text_box(ui: &mut Ui, id: UiId, text: &mut String) {
+    const LINE: f32 = 19.0;
     let c = kit::colors(ui.ctx());
     let (rect, back) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::CLICK);
     if back.on_hover_cursor(CursorIcon::Text).clicked() {
@@ -1206,12 +1209,18 @@ fn text_box(ui: &mut Ui, id: UiId, text: &mut String) {
     ui.painter().rect_filled(rect, 8.0, c.canvas_tone);
     let mut inside = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 10.0))));
     let r = ScrollArea::vertical().auto_shrink(false).min_scrolled_height(76.0).show(&mut inside, |ui| {
+        // The font of a Mac puts lines closer together than Segoe UI does.
+        let mut lay_out = |ui: &Ui, s: &dyn TextBuffer, width: f32| {
+            let look = TextFormat { line_height: Some(LINE), ..TextFormat::simple(Font::Body.id(), c.text) };
+            let mut job = LayoutJob::single_section(s.as_str().to_owned(), look);
+            job.wrap.max_width = width;
+            ui.painter().layout_job(job)
+        };
         let edit = TextEdit::multiline(text)
             .id(id)
             .frame(Frame::NONE)
-            .font(Font::Body.id())
-            .text_color(c.text)
-            .hint_text(RichText::new("Write it in your own words.").font(Font::Body.id()).color(c.text_2))
+            .layouter(&mut lay_out)
+            .hint_text(RichText::new("Write it in your own words.").font(Font::Body.id()).line_height(Some(LINE)).color(c.text_2))
             .char_limit(feedback::LETTERS)
             .desired_rows(3)
             .desired_width(f32::INFINITY);
@@ -1788,7 +1797,7 @@ pub fn links_field(ui: &mut Ui, a: &mut AddLink, hint: &str, pad: f32, right: f3
     let mut inside = ui.new_child(UiBuilder::new().max_rect(inner));
     let area = ScrollArea::both().auto_shrink(false).min_scrolled_height(20.0);
     let r = area.show(&mut inside, |ui| {
-        let hint = RichText::new(hint).font(Font::Body.id()).color(c.text_2);
+        let hint = RichText::new(hint).font(Font::Body.id()).line_height(Some(20.0)).color(c.text_2);
         // A long link stays on one line, as in every address bar.
         let mut lay_out = |ui: &Ui, s: &dyn TextBuffer, _: f32| kit::galley(ui, s.as_str(), Font::Body, c.text, f32::INFINITY, false);
         let edit = TextEdit::multiline(&mut a.links)

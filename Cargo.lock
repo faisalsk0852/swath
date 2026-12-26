@@ -3825,6 +3825,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "swath-setup"
+version = "0.2.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "swath-core",
+ "swath-link",
+ "windows",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"

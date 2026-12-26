@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "media", "engine", "link", "app"]
+members = ["core", "media", "engine", "link", "app", "setup"]
 
 [workspace.package]
 version = "0.2.0"

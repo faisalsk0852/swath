@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 [ -e .cargo/config.toml ] && [ -e tools/dlltool.exe ] || bash tools/setup.sh
-cargo build --release -p swath -p swath-link
+cargo build --release -p swath -p swath-link -p swath-setup
 node extension/build.mjs
 # Nothing old may stay in there: the browsers load whatever they find.
 rm -rf dist/Swath/extension

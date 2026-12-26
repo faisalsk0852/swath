@@ -8,6 +8,8 @@ A calm, fast download manager for Windows and Mac, written in Rust.
 [![Mac tests](https://img.shields.io/github/actions/workflow/status/faisalsk0852/swath/mac.yml?branch=mac&label=Mac%20tests)](https://github.com/faisalsk0852/swath/actions/workflows/mac.yml)
 [![Licence](https://img.shields.io/github/license/faisalsk0852/swath?label=licence&color=3f6b52)](LICENSE)
 
+https://github.com/user-attachments/assets/48f6a03c-164f-49d9-a059-2c4d9efd253f
+
 ![The main window of Swath](design/main-light.png)
 
 - Up to 32 connections for each file, and it backs off when a server wants fewer.

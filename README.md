@@ -7,6 +7,7 @@ A calm, fast download manager for Windows and Mac, written in Rust.
 [![Stars](https://img.shields.io/github/stars/faisalsk0852/swath?label=stars&color=3f6b52)](https://github.com/faisalsk0852/swath/stargazers)
 [![Mac tests](https://img.shields.io/github/actions/workflow/status/faisalsk0852/swath/mac.yml?branch=mac&label=Mac%20tests)](https://github.com/faisalsk0852/swath/actions/workflows/mac.yml)
 [![Licence](https://img.shields.io/github/license/faisalsk0852/swath?label=licence&color=3f6b52)](LICENSE)
+[![Community standards](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Ffaisalsk0852%2Fswath%2Fcommunity%2Fprofile&query=%24.health_percentage&suffix=%25&label=community%20standards&color=3f6b52)](https://github.com/faisalsk0852/swath/community)
 
 https://github.com/user-attachments/assets/48f6a03c-164f-49d9-a059-2c4d9efd253f
 
